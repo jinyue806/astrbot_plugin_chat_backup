@@ -1,15 +1,18 @@
 # 🦊 AstrBot 聊天记录备份插件
 
-实时备份聊天记录，防止对话历史丢失。
+实时备份聊天记录，防止对话历史丢失。支持混合检索（BM25 + FAISS）语义搜索。
 
 ## ✨ 功能特点
 
 - 📝 **实时备份**：每条消息即时保存，不会丢失
 - 💬 **完整记录**：同时保存用户消息和机器人回复
 - 📁 **分类存储**：按 QQ 号/群号分别保存
-- ⚡ **高效写入**：使用 JSONL 格式追加写入，性能优异
+- ⚡ **高效写入**：JSONL 格式追加写入 + SQLite 双通道索引
+- 🔍 **混合检索**：BM25 (FTS5) 全文检索 + FAISS 向量检索，RRF 融合排序
+- 🧠 **语义搜索**：/backup search 关键词 返回相关聊天记录
+- 🗑️ **记录管理**：/backup delete <id> 删除记录
 - 🔧 **灵活配置**：支持白名单、黑名单等设置
-- 🌐 **WebUI 浏览**：内置可视化界面，方便查看记录
+- 🌐 **WebUI 浏览**：内置可视化界面，支持语义检索
 
 ## 📦 安装
 
@@ -20,6 +23,28 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_history
 ```
 
 或者在 WebUI 的插件市场中搜索「聊天记录备份」。
+
+## 🚀 语义检索
+
+### 命令
+
+```
+/backup search <关键词>     # 混合检索聊天记录
+/backup delete <id>         # 删除指定记录（ID 来自搜索结果）
+/backup stats               # 查看统计信息
+/backup rebuild             # 重建检索索引
+/backup help                # 显示帮助
+```
+
+### 检索架构
+
+```
+用户查询 → BM25(FTS5) ─┐
+                       ├→ RRF 融合 → 加权排序 → 结果
+         → FAISS(向量) ─┘   (可选，需 Embedding Provider)
+```
+
+> 💡 未配置 Embedding Provider 时自动降级为纯 BM25 检索，插件正常加载。
 
 ## 🌐 WebUI 访问
 
@@ -61,6 +86,7 @@ docker run ... -p 8866:8866 ...
 | `enable_webui` | bool | true | 是否启用 WebUI |
 | `webui_port` | int | 8866 | WebUI 端口号 |
 | `webui_password` | str | "" | WebUI 访问密码，为空则不启用验证（云服务器部署建议设置）|
+| `search_top_k` | int | 10 | `/backup search` 默认返回的检索结果数量 |
 
 ## 📁 数据存储
 
@@ -68,10 +94,15 @@ docker run ... -p 8866:8866 ...
 
 ```
 {astrbot_data}/plugin_data/astrbot_plugin_history/
+├── chat_backup.db            # SQLite 索引（BM25 FTS5）
+├── chat_backup_docs.db       # FAISS 向量库文档存储（可选）
+├── chat_backup.index         # FAISS 向量索引（可选）
 ├── 123456789_private.jsonl    # 私聊记录
 ├── 987654321_group.jsonl      # 群聊记录
 └── ...
 ```
+
+> 💡 v0.3.0 起采用 **SQLite + JSONL 双通道存储**：JSONL 文件保持可独立读取，SQLite 提供检索索引。未配置 Embedding Provider 时不会生成 FAISS 相关文件。
 
 ### 文件格式（JSONL）
 

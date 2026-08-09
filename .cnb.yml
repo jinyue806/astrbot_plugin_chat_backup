@@ -1,0 +1,12 @@
+master:
+  push:
+    - name: update-knowledge-base
+      stages:
+        - name: sync-knowledge
+          type: knowledge:update
+          options:
+            include:
+              - README.md
+              - metadata.yaml
+              - _conf_schema.json
+            chunkSize: 512

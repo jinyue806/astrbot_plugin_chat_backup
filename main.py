@@ -1,65 +1,567 @@
 """
-AstrBot Plugin: 聊天记录备份
-============================
-实时备份聊天记录，防止对话历史丢失。
+AstrBot Plugin: 聊天记录备份 v0.3.0
+====================================
+实时备份聊天记录，支持混合检索（BM25 + FAISS）语义搜索。
+
+功能：
+- 实时备份聊天记录（用户消息 + 机器人回复）
+- SQLite + JSONL 双通道存储
+- 混合检索：BM25 (FTS5) + FAISS 向量检索 (可选)，RRF 融合
+- /backup 命令：search / delete / stats / rebuild / help
+- Agent 工具：search_chat_backup
+- WebUI 浏览与检索
 
 作者: OmniTopia (https://github.com/Omnitopia)
 """
 
+import asyncio
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.event.filter import EventMessageType
 from astrbot.api.star import Context, Star
 
+from .retrieval import HybridRetriever, RRFFusion, TextProcessor
+from .retrieval.bm25_retriever import BM25Retriever
+from .retrieval.vector_retriever import VectorRetriever
+
+
+class BackupEngine:
+    """聊天记录备份引擎：SQLite 索引 + JSONL 文件双通道存储"""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        config: dict[str, Any] | None = None,
+        context: Any | None = None,
+    ):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config = config or {}
+        self.context = context
+
+        self.db_path = self.data_dir / "chat_backup.db"
+        self.text_processor = TextProcessor()
+
+        # 构建检索器
+        self.bm25_retriever = BM25Retriever(
+            str(self.db_path), self.text_processor
+        )
+        self.rrf_fusion = RRFFusion()
+
+        # 向量检索器（初始不可用，待 initialize 时按需启用）
+        self.vector_retriever = VectorRetriever(None, config=self.config)
+
+        self.hybrid_retriever = HybridRetriever(
+            self.bm25_retriever,
+            self.vector_retriever,
+            self.rrf_fusion,
+            config=self.config,
+        )
+
+    def _get_embedding_provider(self) -> Any | None:
+        """从 AstrBot 上下文获取 Embedding Provider（未配置返回 None）"""
+        if self.context is None:
+            return None
+        try:
+            providers = self.context.get_all_embedding_providers()
+            if providers:
+                return providers[0]
+        except Exception:
+            pass
+        return None
+
+    async def initialize(self):
+        """初始化数据库和索引"""
+        await self.bm25_retriever.initialize()
+        await self._create_documents_table()
+        await self._init_vector_retriever()
+        # 启动时自动迁移历史 JSONL 记录到 SQLite
+        await self._migrate_jsonl_if_needed()
+
+    async def _init_vector_retriever(self):
+        """按需初始化向量检索器（未配置 Embedding Provider 时优雅降级为纯 BM25）"""
+        try:
+            embedding_provider = self._get_embedding_provider()
+            if embedding_provider is None:
+                logger.info("⚠️ 未配置 Embedding Provider，向量检索不可用，降级为纯 BM25 检索")
+                self.vector_retriever = VectorRetriever(None, config=self.config)
+                return
+
+            from astrbot.core.db.vec_db.faiss_impl.vec_db import FaissVecDB
+
+            faiss_db = FaissVecDB(
+                str(self.data_dir / "chat_backup_docs.db"),
+                str(self.data_dir / "chat_backup.index"),
+                embedding_provider,
+            )
+            await faiss_db.initialize()
+            self.vector_retriever = VectorRetriever(faiss_db, config=self.config)
+            logger.info("✅ 向量检索已启用 (FAISS)")
+        except Exception as e:
+            logger.warning(f"⚠️ 向量检索不可用，降级为纯 BM25 检索: {e}")
+            self.vector_retriever = VectorRetriever(None, config=self.config)
+
+    async def _create_documents_table(self):
+        """创建 documents 表（若不存在），结构与 AstrBot FaissVecDB 兼容"""
+        async with self.bm25_retriever._connect() as db:
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT,
+                    text TEXT NOT NULL,
+                    metadata TEXT DEFAULT '{}',
+                    created_at TEXT,
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_doc_chat_id "
+                "ON documents(json_extract(metadata, '$.chat_id'))"
+            )
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_doc_timestamp "
+                "ON documents(json_extract(metadata, '$.timestamp'))"
+            )
+            await db.commit()
+
+    # ------------------------------------------------------------------
+    # 存储
+    # ------------------------------------------------------------------
+
+    def _get_file_path(self, chat_id: str, is_group: bool) -> Path:
+        """获取备份文件路径"""
+        msg_type = "group" if is_group else "private"
+        filename = f"{chat_id}_{msg_type}.jsonl"
+        return self.data_dir / filename
+
+    def _get_file_size_mb(self, file_path: Path) -> float:
+        """获取文件大小（MB）"""
+        if not file_path.exists():
+            return 0.0
+        return file_path.stat().st_size / (1024 * 1024)
+
+    def _should_rotate_file(self, file_path: Path) -> bool:
+        """检查是否需要轮转文件"""
+        max_size = self.config.get("max_file_size_mb", 10)
+        return self._get_file_size_mb(file_path) > max_size
+
+    def _rotate_file(self, file_path: Path) -> None:
+        """轮转文件（重命名为带时间戳的文件）"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        new_name = file_path.stem + f"_{timestamp}" + file_path.suffix
+        new_path = file_path.parent / new_name
+        file_path.rename(new_path)
+        logger.info(f"📁 备份文件已轮转: {new_name}")
+
+    async def save_message(
+        self,
+        chat_id: str,
+        is_group: bool,
+        role: str,
+        content: str,
+        sender_id: Optional[str] = None,
+        sender_name: Optional[str] = None,
+    ) -> Optional[int]:
+        """保存单条消息：写入 JSONL + 索引进 SQLite
+
+        Returns:
+            Optional[int]: 数据库中的记录 ID（幂等：同一 msg_id 已存在则返回已有 ID）
+        """
+        file_path = self._get_file_path(chat_id, is_group)
+
+        if self._should_rotate_file(file_path):
+            self._rotate_file(file_path)
+
+        timestamp = datetime.now().isoformat()
+
+        message = {
+            "timestamp": timestamp,
+            "role": role,
+            "content": content,
+        }
+
+        if self.config.get("save_system_info", True):
+            if sender_id:
+                message["sender_id"] = sender_id
+            if sender_name:
+                message["sender_name"] = sender_name
+            if is_group:
+                message["group_id"] = chat_id
+
+        # 1. 追加写入 JSONL
+        try:
+            with open(file_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(message, ensure_ascii=False) + "\n")
+        except IOError as e:
+            logger.error(f"❌ 写入文件失败: {e}", exc_info=True)
+
+        # 2. 索引进 SQLite（BM25 + 可选 FAISS）
+        metadata = {
+            "chat_id": chat_id,
+            "is_group": bool(is_group),
+            "role": role,
+            "sender_id": sender_id,
+            "sender_name": sender_name,
+            "timestamp": timestamp,
+            "create_time": time.time(),
+            "last_access_time": time.time(),
+            "importance": 0.5,
+        }
+
+        try:
+            doc_id = await self.hybrid_retriever.add_memory(content, metadata)
+            return doc_id
+        except Exception as e:
+            logger.error(f"❌ SQLite 索引失败: {e}", exc_info=True)
+            return None
+
+    async def delete_message(self, doc_id: int) -> bool:
+        """删除记录（SQLite 索引 + JSONL 同步清理）
+
+        Args:
+            doc_id: SQLite 中的记录 ID
+
+        Returns:
+            bool: 是否删除成功
+        """
+        # 先从 documents 表读取内容以定位 JSONL 行
+        content = None
+        metadata = {}
+        try:
+            async with self.bm25_retriever._connect() as db:
+                cursor = await db.execute(
+                    "SELECT text, metadata FROM documents WHERE id = ?", (doc_id,)
+                )
+                row = await cursor.fetchone()
+                if row:
+                    content = row[0]
+                    try:
+                        metadata = json.loads(row[1]) if row[1] else {}
+                    except (json.JSONDecodeError, TypeError):
+                        metadata = {}
+        except Exception as e:
+            logger.warning(f"[删除] 读取记录失败 (doc_id={doc_id}): {e}")
+
+        # 从索引删除
+        deleted = await self.hybrid_retriever.delete_memory(doc_id)
+
+        # 从 JSONL 同步清理（尽力而为）
+        if content is not None:
+            await self._remove_from_jsonl(metadata, content)
+
+        return deleted
+
+    async def _remove_from_jsonl(
+        self, metadata: dict[str, Any], content: str
+    ) -> None:
+        """从 JSONL 文件中删除匹配的记录"""
+        chat_id = metadata.get("chat_id")
+        is_group = metadata.get("is_group", False)
+        role = metadata.get("role")
+        timestamp = metadata.get("timestamp")
+        sender_id = metadata.get("sender_id")
+
+        if not chat_id or not timestamp:
+            return
+
+        file_path = self._get_file_path(str(chat_id), bool(is_group))
+        if not file_path.exists():
+            return
+
+        try:
+            lines = file_path.read_text(encoding="utf-8").splitlines()
+            keep_lines = []
+            removed = False
+            for line in lines:
+                try:
+                    record = json.loads(line)
+                except (json.JSONDecodeError, TypeError):
+                    keep_lines.append(line)
+                    continue
+
+                # 精确匹配：timestamp + content + role 一致才删除
+                if (
+                    record.get("timestamp") == timestamp
+                    and record.get("content") == content
+                    and record.get("role") == role
+                    and (sender_id is None or record.get("sender_id") == sender_id)
+                ):
+                    removed = True
+                    continue
+
+                keep_lines.append(line)
+
+            if removed:
+                file_path.write_text("\n".join(keep_lines) + "\n", encoding="utf-8")
+                logger.info(f"🗑️ 已从 JSONL 删除记录 (doc_id 对应记录)")
+        except Exception as e:
+            logger.error(f"[删除] JSONL 清理失败: {e}")
+
+    # ------------------------------------------------------------------
+    # 检索
+    # ------------------------------------------------------------------
+
+    async def search(
+        self,
+        query: str,
+        k: int = 10,
+        chat_id: str | None = None,
+        role: str | None = None,
+    ) -> list:
+        """执行混合检索"""
+        return await self.hybrid_retriever.search(query, k, chat_id, role)
+
+    async def stats(self) -> dict:
+        """获取统计信息"""
+        stats = {
+            "total_documents": 0,
+            "total_chats": 0,
+            "total_jsonl_messages": 0,
+            "total_size_mb": 0.0,
+            "vector_enabled": self.vector_retriever.available,
+        }
+
+        try:
+            async with self.bm25_retriever._connect() as db:
+                cursor = await db.execute("SELECT COUNT(*) FROM documents")
+                row = await cursor.fetchone()
+                stats["total_documents"] = row[0] if row else 0
+        except Exception as e:
+            logger.error(f"统计 documents 失败: {e}")
+
+        chat_ids = set()
+        try:
+            async with self.bm25_retriever._connect() as db:
+                cursor = await db.execute(
+                    "SELECT DISTINCT json_extract(metadata, '$.chat_id') FROM documents"
+                )
+                async for row in cursor:
+                    if row[0]:
+                        chat_ids.add(str(row[0]))
+        except Exception:
+            pass
+        stats["total_chats"] = len(chat_ids)
+
+        # 统计 JSONL
+        if self.data_dir.exists():
+            for f in self.data_dir.glob("*.jsonl"):
+                stats["total_size_mb"] += f.stat().st_size / (1024 * 1024)
+                try:
+                    with open(f, "r", encoding="utf-8") as fp:
+                        stats["total_jsonl_messages"] += len(fp.readlines())
+                except Exception:
+                    pass
+
+        stats["total_size_mb"] = round(stats["total_size_mb"], 2)
+        return stats
+
+    async def rebuild_index(self) -> int:
+        """重建索引：清空 FTS 并从 documents 表重新索引
+
+        Returns:
+            int: 重建的记录数
+        """
+        # 重建 FTS
+        async with self.bm25_retriever._connect() as db:
+            await db.execute(f"DELETE FROM {self.bm25_retriever.fts_table}")
+            await db.commit()
+
+        # 重新索引所有 documents
+        async with self.bm25_retriever._connect() as db:
+            cursor = await db.execute(
+                "SELECT id, text, metadata FROM documents ORDER BY id"
+            )
+            rows = await cursor.fetchall()
+
+        count = 0
+        for row in rows:
+            doc_id, text, metadata_json = row
+            try:
+                metadata = json.loads(metadata_json) if metadata_json else {}
+            except (json.JSONDecodeError, TypeError):
+                metadata = {}
+            await self.bm25_retriever.add_document(doc_id, text, metadata)
+            count += 1
+
+        logger.info(f"🔄 索引重建完成，共 {count} 条记录")
+        return count
+
+    # ------------------------------------------------------------------
+    # JSONL 迁移
+    # ------------------------------------------------------------------
+
+    async def _migrate_jsonl_if_needed(self) -> None:
+        """启动时将历史 JSONL 记录索引进 SQLite（按内容幂等去重）"""
+        if not self.data_dir.exists():
+            return
+
+        jsonl_files = sorted(self.data_dir.glob("*.jsonl"))
+        if not jsonl_files:
+            return
+
+        # 判断是否需要迁移：documents 表为空且存在 jsonl
+        async with self.bm25_retriever._connect() as db:
+            cursor = await db.execute("SELECT COUNT(*) FROM documents")
+            row = await cursor.fetchone()
+            doc_count = row[0] if row else 0
+
+        if doc_count > 0:
+            logger.info("✅ SQLite 已有索引，跳过 JSONL 迁移")
+            return
+
+        migrated = 0
+        for file_path in jsonl_files:
+            parts = file_path.stem.rsplit("_", 1)
+            if len(parts) == 2:
+                chat_id, msg_type = parts
+                is_group = msg_type == "group"
+            else:
+                chat_id = file_path.stem
+                is_group = False
+
+            try:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except (json.JSONDecodeError, TypeError):
+                            continue
+
+                        content = record.get("content", "")
+                        if not content:
+                            continue
+
+                        role = record.get("role", "user")
+                        sender_id = record.get("sender_id")
+                        sender_name = record.get("sender_name")
+                        timestamp = record.get("timestamp")
+
+                        # 幂等去重：检查是否已存在相同内容 + 时间戳
+                        if await self._doc_exists(content, timestamp, chat_id):
+                            continue
+
+                        metadata = {
+                            "chat_id": chat_id,
+                            "is_group": bool(is_group),
+                            "role": role,
+                            "sender_id": sender_id,
+                            "sender_name": sender_name,
+                            "timestamp": timestamp,
+                            "create_time": self._parse_timestamp(timestamp),
+                            "last_access_time": self._parse_timestamp(timestamp),
+                            "importance": 0.5,
+                        }
+
+                        try:
+                            await self.hybrid_retriever.add_memory(content, metadata)
+                            migrated += 1
+                        except Exception as e:
+                            logger.error(f"迁移记录失败: {e}")
+            except Exception as e:
+                logger.error(f"读取 JSONL 失败 {file_path}: {e}")
+
+        if migrated:
+            logger.info(f"📥 已从 JSONL 迁移 {migrated} 条历史记录到 SQLite 索引")
+        else:
+            logger.info("📥 JSONL 迁移完成（无新增记录）")
+
+    async def _doc_exists(self, content: str, timestamp: str, chat_id: str) -> bool:
+        """检查记录是否已存在（幂等去重）"""
+        try:
+            async with self.bm25_retriever._connect() as db:
+                cursor = await db.execute(
+                    "SELECT COUNT(*) FROM documents WHERE text = ? AND "
+                    "json_extract(metadata, '$.timestamp') = ? AND "
+                    "json_extract(metadata, '$.chat_id') = ?",
+                    (content, timestamp, chat_id),
+                )
+                row = await cursor.fetchone()
+                return (row[0] if row else 0) > 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def _parse_timestamp(ts: str) -> float:
+        """解析 ISO 时间戳为浮点数，失败时返回当前时间"""
+        if not ts:
+            return time.time()
+        try:
+            dt = datetime.fromisoformat(ts)
+            return dt.timestamp()
+        except (ValueError, TypeError):
+            return time.time()
+
 
 class Main(Star):
-    """聊天记录备份插件
+    """聊天记录备份插件 v0.3.0
 
     功能：
     - 实时监听并备份所有聊天消息（用户消息 + 机器人回复）
-    - 按 QQ 号/群号分类存储为 JSONL 文件
-    - 支持群聊白名单/黑名单配置
-    - 自动文件轮转（超过指定大小时创建新文件）
+    - SQLite + JSONL 双通道存储
+    - 混合检索（BM25 + FAISS 可选）
+    - /backup 命令与 Agent 工具
+    - WebUI 浏览与检索
     """
 
     def __init__(self, context: Context, config: dict = None):
-        """初始化插件
-
-        Args:
-            context: AstrBot 上下文对象
-            config: 插件配置
-        """
+        """初始化插件"""
         super().__init__(context)
         self.config = config or {}
         self.web_server = None
+        self.engine: Optional[BackupEngine] = None
+        self._search_tool = None
 
         # 获取插件数据目录 - 遵循 AstrBot 插件存储规范
         plugin_name = getattr(self, "name", "astrbot_plugin_history")
         try:
-            # 优先使用官方 API 获取 (AstrBot 较新版本)
             from astrbot.api.all import StarTools
+
             self.data_dir = StarTools.get_data_dir(plugin_name)
         except Exception:
             try:
-                # 兼容稍旧版本代码
                 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-                self.data_dir = Path(get_astrbot_data_path()) / "plugin_data" / plugin_name
+
+                self.data_dir = (
+                    Path(get_astrbot_data_path()) / "plugin_data" / plugin_name
+                )
             except ImportError:
-                # 极端旧版本，降级为相对路径
                 self.data_dir = Path("data") / "plugin_data" / plugin_name
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
-
-        logger.info(f"📦 聊天记录备份插件已加载，数据目录: {self.data_dir}")
+        logger.info(f"📦 聊天记录备份插件 v0.3.0 已加载，数据目录: {self.data_dir}")
 
     async def initialize(self):
-        """插件初始化 - 启动 WebUI"""
+        """插件初始化：数据库 + 检索索引 + Agent 工具 + WebUI"""
+        try:
+            self.engine = BackupEngine(self.data_dir, self.config, context=self.context)
+            await self.engine.initialize()
+            logger.info("✅ 备份引擎初始化完成（SQLite + BM25 + 可选 FAISS）")
+        except Exception as e:
+            logger.error(f"❌ 备份引擎初始化失败: {e}", exc_info=True)
+
+        # 注册 Agent 工具
+        try:
+            from .tools import SearchChatBackupTool
+
+            self._search_tool = SearchChatBackupTool(context=self.context, engine=self.engine)
+            self.context.register_tool(self._search_tool)
+            logger.info("🔧 已注册 Agent 工具: search_chat_backup")
+        except Exception as e:
+            logger.warning(f"Agent 工具注册失败（不影响插件主功能）: {e}")
+
+        # 启动 WebUI
         if self.config.get("enable_webui", True):
             try:
                 from .web_server import WebServer
@@ -71,121 +573,153 @@ class Main(Star):
             except Exception as e:
                 logger.error(f"❌ WebUI 启动失败: {e}", exc_info=True)
 
-    def _get_file_path(self, chat_id: str, is_group: bool) -> Path:
-        """获取备份文件路径
+    # ------------------------------------------------------------------
+    # 命令处理
+    # ------------------------------------------------------------------
 
-        Args:
-            chat_id: 聊天 ID（QQ 号或群号）
-            is_group: 是否为群聊
+    @filter.command("backup")
+    async def backup_command(self, event: AstrMessageEvent):
+        """处理 /backup 命令"""
+        if not self.engine:
+            yield event.plain_result("❌ 备份引擎尚未初始化完成，请稍后再试。")
+            return
 
-        Returns:
-            Path: 备份文件路径
-        """
-        msg_type = "group" if is_group else "private"
-        # 使用 JSONL 格式，每行一条记录，便于追加写入
-        filename = f"{chat_id}_{msg_type}.jsonl"
-        return self.data_dir / filename
+        message_str = (event.message_str or "").strip()
+        # 移除命令前缀 /backup
+        parts = re.sub(r"^/\w+\s*", "", message_str).strip().split(maxsplit=1)
+        if not parts or not parts[0]:
+            yield event.plain_result(self._backup_help())
+            return
 
-    def _get_file_size_mb(self, file_path: Path) -> float:
-        """获取文件大小（MB）
+        sub_command = parts[0].lower()
+        arg = parts[1] if len(parts) > 1 else ""
 
-        Args:
-            file_path: 文件路径
+        if sub_command == "search":
+            if not arg:
+                yield event.plain_result("❌ 用法: /backup search <关键词>")
+                return
+            async for msg in self._handle_search(event, arg):
+                yield msg
 
-        Returns:
-            float: 文件大小（MB）
-        """
-        if not file_path.exists():
-            return 0.0
-        return file_path.stat().st_size / (1024 * 1024)
+        elif sub_command == "delete":
+            if not arg:
+                yield event.plain_result("❌ 用法: /backup delete <id>")
+                return
+            async for msg in self._handle_delete(event, arg):
+                yield msg
 
-    def _should_rotate_file(self, file_path: Path) -> bool:
-        """检查是否需要轮转文件（超过最大大小）
+        elif sub_command == "stats":
+            yield event.plain_result(await self._handle_stats())
 
-        Args:
-            file_path: 文件路径
+        elif sub_command == "rebuild":
+            yield event.plain_result(await self._handle_rebuild())
 
-        Returns:
-            bool: 是否需要轮转
-        """
-        max_size = self.config.get("max_file_size_mb", 10)  # 默认 10MB
-        return self._get_file_size_mb(file_path) > max_size
+        else:
+            yield event.plain_result(self._backup_help())
 
-    def _rotate_file(self, file_path: Path) -> None:
-        """轮转文件（重命名为带时间戳的文件）
-
-        Args:
-            file_path: 需要轮转的文件路径
-        """
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        new_name = file_path.stem + f"_{timestamp}" + file_path.suffix
-        new_path = file_path.parent / new_name
-        file_path.rename(new_path)
-        logger.info(f"📁 备份文件已轮转: {new_name}")
-
-    def _save_message(
-        self,
-        chat_id: str,
-        is_group: bool,
-        role: str,
-        content: str,
-        sender_id: Optional[str] = None,
-        sender_name: Optional[str] = None,
-    ) -> None:
-        """保存单条消息到文件（追加写入 JSONL 格式）
-
-        Args:
-            chat_id: 聊天 ID
-            is_group: 是否为群聊
-            role: 消息角色（user/assistant）
-            content: 消息内容
-            sender_id: 发送者 ID（可选）
-            sender_name: 发送者昵称（可选）
-        """
-        file_path = self._get_file_path(chat_id, is_group)
-
-        # 检查是否需要轮转
-        if self._should_rotate_file(file_path):
-            self._rotate_file(file_path)
-
-        # 构建消息记录
-        message = {
-            "timestamp": datetime.now().isoformat(),
-            "role": role,
-            "content": content,
-        }
-
-        # 添加系统信息（如果启用）
-        if self.config.get("save_system_info", True):
-            if sender_id:
-                message["sender_id"] = sender_id
-            if sender_name:
-                message["sender_name"] = sender_name
-            if is_group:
-                message["group_id"] = chat_id
-
-        # 追加写入 JSONL 格式（每行一条 JSON 记录）
+    async def _handle_search(self, event, query: str) -> Any:
+        """处理 search 子命令"""
         try:
-            with open(file_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(message, ensure_ascii=False) + "\n")
-        except IOError as e:
-            logger.error(f"❌ 写入文件失败: {e}", exc_info=True)
-        except (TypeError, ValueError) as e:
-            logger.error(f"❌ JSON 序列化失败: {e}", exc_info=True)
+            results = await self.engine.search(query=query, k=10)
+        except Exception as e:
+            logger.error(f"检索失败: {e}", exc_info=True)
+            yield event.plain_result(f"❌ 检索失败: {e}")
+            return
+
+        if not results:
+            yield event.plain_result(f"🔍 未找到与「{query}」相关的聊天记录。")
+            return
+
+        lines = [f"🔍 与「{query}」相关的聊天记录（{len(results)} 条）：", ""]
+        for i, r in enumerate(results, 1):
+            metadata = r.metadata if isinstance(r.metadata, dict) else {}
+            role_label = "🤖 Bot" if metadata.get("role") == "assistant" else "👤 用户"
+            chat_label = metadata.get("chat_id", "?")
+            group_label = "群聊" if metadata.get("is_group") else "私聊"
+            ts = metadata.get("timestamp", "")
+            sender = metadata.get("sender_name", "")
+            content = (r.content or "").replace("\n", " ")
+            if len(content) > 60:
+                content = content[:60] + "…"
+            score = round(r.final_score, 3)
+
+            lines.append(
+                f"{i}. [ID {r.doc_id}] ({group_label} {chat_label}) {role_label} "
+                f"{sender} @{ts}"
+            )
+            lines.append(f"   「{content}」 相关度 {score}")
+            lines.append("")
+
+        yield event.plain_result("\n".join(lines))
+
+    async def _handle_delete(self, event, id_str: str) -> Any:
+        """处理 delete 子命令"""
+        try:
+            doc_id = int(id_str.strip())
+        except (ValueError, TypeError):
+            yield event.plain_result(f"❌ 无效的记录 ID: {id_str}")
+            return
+
+        try:
+            ok = await self.engine.delete_message(doc_id)
+        except Exception as e:
+            logger.error(f"删除失败: {e}", exc_info=True)
+            yield event.plain_result(f"❌ 删除失败: {e}")
+            return
+
+        if ok:
+            yield event.plain_result(f"🗑️ 已删除记录 #{doc_id}（SQLite 索引 + JSONL 同步清理）")
+        else:
+            yield event.plain_result(f"⚠️ 记录 #{doc_id} 不存在或删除失败，可尝试 /backup rebuild 重建索引。")
+
+    async def _handle_stats(self) -> str:
+        """处理 stats 子命令"""
+        try:
+            stats = await self.engine.stats()
+        except Exception as e:
+            logger.error(f"统计失败: {e}", exc_info=True)
+            return f"❌ 统计失败: {e}"
+
+        vector_state = "✅ 已启用" if stats["vector_enabled"] else "⚠️ 未配置（纯 BM25）"
+        return (
+            "📊 聊天记录备份统计\n"
+            "----------------\n"
+            f"📄 SQLite 索引记录: {stats['total_documents']}\n"
+            f"💬 会话数: {stats['total_chats']}\n"
+            f"📁 JSONL 消息数: {stats['total_jsonl_messages']}\n"
+            f"💾 总占用: {stats['total_size_mb']} MB\n"
+            f"🧠 向量检索: {vector_state}"
+        )
+
+    async def _handle_rebuild(self) -> str:
+        """处理 rebuild 子命令"""
+        try:
+            count = await self.engine.rebuild_index()
+            return f"🔄 索引重建完成，共 {count} 条记录已重新索引。"
+        except Exception as e:
+            logger.error(f"重建失败: {e}", exc_info=True)
+            return f"❌ 索引重建失败: {e}"
+
+    def _backup_help(self) -> str:
+        return (
+            "📚 聊天记录备份插件 v0.3.0 命令帮助\n"
+            "----------------\n"
+            "🔍 /backup search <关键词> — 混合检索聊天记录（BM25+FAISS）\n"
+            "🗑️ /backup delete <id> — 删除指定记录（ID 来自搜索结果）\n"
+            "📊 /backup stats — 查看统计信息\n"
+            "🔄 /backup rebuild — 重建检索索引\n"
+            "❓ /backup help — 显示本帮助\n"
+        )
+
+    # ------------------------------------------------------------------
+    # 消息监听
+    # ------------------------------------------------------------------
 
     def _extract_text(self, event: AstrMessageEvent) -> str:
-        """从事件中提取文本内容
-
-        Args:
-            event: 消息事件对象
-
-        Returns:
-            str: 提取的文本内容
-        """
+        """从事件中提取文本内容"""
         try:
             content = getattr(event, "message_str", "")
             if not content:
-                # 兼容旧版本获取方式
                 message = getattr(event, "message_obj", None)
                 if not message:
                     return ""
@@ -193,12 +727,8 @@ class Main(Star):
                 text_parts = []
                 for seg in getattr(message, "message", []):
                     seg_type = getattr(seg, "type", None)
-
-                    # 跳过 reply 类型的消息段（引用消息的元数据）
                     if seg_type == "reply":
                         continue
-
-                    # 提取文本
                     if hasattr(seg, "text") and seg.text:
                         text = seg.text.strip()
                         if text:
@@ -206,64 +736,39 @@ class Main(Star):
 
                 content = " ".join(text_parts).strip()
 
-            # 过滤 @昵称(QQ号) 格式
             content = re.sub(r"@[^\(]+\(\d+\)\s*", "", content)
-
-            # 过滤系统提示（冗余信息）
             content = re.sub(
                 r"\[系统提示[：:][^\]]*\]\s*", "", content, flags=re.DOTALL
             )
-
             return content.strip()
-        except AttributeError as e:
-            logger.debug(f"提取文本时属性错误: {e}")
+        except AttributeError:
             return ""
 
     def _is_group(self, event: AstrMessageEvent) -> bool:
-        """判断是否为群聊消息
-
-        Args:
-            event: 消息事件对象
-
-        Returns:
-            bool: 是否为群聊
-        """
+        """判断是否为群聊消息"""
         try:
-            # 优先使用 message_obj.group_id 判断
             if hasattr(event, "message_obj") and event.message_obj:
                 msg_obj = event.message_obj
                 if hasattr(msg_obj, "group_id") and msg_obj.group_id:
                     return True
-            
-            # 其次检查 is_group_message 方法
+
             if hasattr(event, "is_group_message"):
                 result = event.is_group_message()
                 if result:
                     return True
-            
-            # 最后检查 get_group_id
+
             group_id = event.get_group_id()
             return group_id is not None and group_id != ""
         except AttributeError:
             return False
 
     def _should_backup(self, event: AstrMessageEvent, is_group: bool) -> bool:
-        """检查是否应该备份该消息
-
-        Args:
-            event: 消息事件对象
-            is_group: 是否为群聊
-
-        Returns:
-            bool: 是否应该备份
-        """
-        # 检查是否启用对应类型的备份
+        """检查是否应该备份该消息"""
         if is_group and not self.config.get("enable_group", True):
             return False
         if not is_group and not self.config.get("enable_private", True):
             return False
 
-        # 检查群聊白名单/黑名单
         if is_group:
             group_id = str(event.get_group_id() or "")
             whitelist = [str(x) for x in self.config.get("group_whitelist", [])]
@@ -278,11 +783,7 @@ class Main(Star):
 
     @filter.event_message_type(EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent, *args, **kwargs):
-        """监听接收到的消息
-
-        Args:
-            event: 消息事件对象
-        """
+        """监听接收到的消息"""
         try:
             is_group = self._is_group(event)
 
@@ -293,7 +794,6 @@ class Main(Star):
             if not content:
                 return
 
-            # 获取聊天 ID
             chat_id = event.get_group_id() if is_group else event.get_sender_id()
             if not chat_id:
                 return
@@ -303,38 +803,22 @@ class Main(Star):
             if hasattr(event, "get_sender_name"):
                 sender_name = event.get_sender_name()
 
-            self._save_message(
-                chat_id=chat_id,
-                is_group=is_group,
-                role="user",
-                content=content,
-                sender_id=sender_id,
-                sender_name=sender_name,
-            )
-
-        except AttributeError as e:
-            logger.error(f"❌ 处理消息时属性错误: {e}", exc_info=True)
+            await self._save(event, chat_id, is_group, "user", content, sender_id, sender_name)
         except Exception as e:
             logger.error(f"❌ 处理消息失败: {e}", exc_info=True)
 
     @filter.on_decorating_result()
     async def on_bot_response(self, event: AstrMessageEvent, *args, **kwargs):
-        """监听机器人的回复
-
-        Args:
-            event: 消息事件对象
-        """
+        """监听机器人的回复"""
         try:
             result = event.get_result()
             if not result or not result.chain:
                 return
 
             is_group = self._is_group(event)
-
             if not self._should_backup(event, is_group):
                 return
 
-            # 提取回复内容
             content_parts = []
             for seg in result.chain:
                 if hasattr(seg, "text") and seg.text:
@@ -344,22 +828,32 @@ class Main(Star):
             if not content:
                 return
 
-            # 获取聊天 ID
             chat_id = event.get_group_id() if is_group else event.get_sender_id()
             if not chat_id:
                 return
 
-            self._save_message(
-                chat_id=chat_id, is_group=is_group, role="assistant", content=content
-            )
-
-        except AttributeError as e:
-            logger.error(f"❌ 保存回复时属性错误: {e}", exc_info=True)
+            await self._save(event, chat_id, is_group, "assistant", content)
         except Exception as e:
             logger.error(f"❌ 保存机器人回复失败: {e}", exc_info=True)
+
+    async def _save(self, event, chat_id, is_group, role, content, sender_id=None, sender_name=None):
+        """统一保存入口"""
+        if not self.engine:
+            return
+        try:
+            await self.engine.save_message(
+                chat_id=chat_id,
+                is_group=is_group,
+                role=role,
+                content=content,
+                sender_id=sender_id,
+                sender_name=sender_name,
+            )
+        except Exception as e:
+            logger.error(f"❌ 保存消息失败: {e}", exc_info=True)
 
     async def terminate(self):
         """插件卸载时的清理工作"""
         if self.web_server:
             await self.web_server.stop()
-        logger.info("📦 聊天记录备份插件已卸载")
+        logger.info("📦 聊天记录备份插件 v0.3.0 已卸载")
