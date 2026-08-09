@@ -1,5 +1,5 @@
 """
-WebUI 服务：聊天记录浏览
+WebUI 服务：聊天记录浏览与检索
 """
 
 import json
@@ -60,6 +60,10 @@ class WebServer:
         self.app.router.add_get("/api/chats", self.handle_list_chats)
         self.app.router.add_get("/api/chat/{filename}", self.handle_get_chat)
         self.app.router.add_get("/api/stats", self.handle_stats)
+        # v0.3.0 新增：语义检索
+        self.app.router.add_get("/api/search", self.handle_search)
+        # v0.3.0 新增：删除记录
+        self.app.router.add_delete("/api/message/{doc_id}", self.handle_delete_message)
         if self.password:
             self.app.router.add_get("/login", self.handle_login_page)
             self.app.router.add_post("/login", self.handle_login)
@@ -211,6 +215,91 @@ class WebServer:
             {"messages": messages, "total": total, "page": page, "page_size": page_size}
         )
 
+    async def handle_search(self, request):
+        """语义检索聊天记录"""
+        if not self._check_auth(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+
+        query = request.query.get("q", "").strip()
+        k = int(request.query.get("k", 10))
+        chat_id = request.query.get("chat_id")
+        role = request.query.get("role")
+
+        if not query:
+            return web.json_response({"error": "Missing query parameter 'q'"}, status=400)
+
+        engine = getattr(self.plugin, "engine", None)
+        if engine is None:
+            return web.json_response(
+                {"error": "Backup engine not initialized"}, status=500
+            )
+
+        try:
+            results = await engine.search(query=query, k=k, chat_id=chat_id, role=role)
+        except Exception as e:
+            logger.error(f"[WebUI] 检索失败: {e}", exc_info=True)
+            return web.json_response({"error": str(e)}, status=500)
+
+        serialized = []
+        for r in results:
+            metadata = r.metadata if isinstance(r.metadata, dict) else {}
+            serialized.append(
+                {
+                    "id": r.doc_id,
+                    "content": r.content,
+                    "score": round(r.final_score, 4),
+                    "role": metadata.get("role"),
+                    "chat_id": metadata.get("chat_id"),
+                    "is_group": metadata.get("is_group"),
+                    "sender_name": metadata.get("sender_name"),
+                    "sender_id": metadata.get("sender_id"),
+                    "timestamp": metadata.get("timestamp"),
+                    "score_breakdown": r.score_breakdown,
+                }
+            )
+
+        return web.json_response(
+            {
+                "query": query,
+                "count": len(serialized),
+                "vector_enabled": (
+                    engine.vector_retriever.available
+                    if hasattr(engine, "vector_retriever")
+                    else False
+                ),
+                "results": serialized,
+            }
+        )
+
+    async def handle_delete_message(self, request):
+        """删除指定记录"""
+        if not self._check_auth(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+
+        try:
+            doc_id = int(request.match_info["doc_id"])
+        except (ValueError, TypeError):
+            return web.json_response({"error": "Invalid doc_id"}, status=400)
+
+        engine = getattr(self.plugin, "engine", None)
+        if engine is None:
+            return web.json_response(
+                {"error": "Backup engine not initialized"}, status=500
+            )
+
+        try:
+            ok = await engine.delete_message(doc_id)
+        except Exception as e:
+            logger.error(f"[WebUI] 删除失败: {e}", exc_info=True)
+            return web.json_response({"error": str(e)}, status=500)
+
+        if ok:
+            return web.json_response({"success": True, "deleted_id": doc_id})
+        return web.json_response(
+            {"success": False, "error": f"Record {doc_id} not found or delete failed"},
+            status=404,
+        )
+
     async def handle_stats(self, request):
         """获取统计信息"""
         if not self._check_auth(request):
@@ -240,6 +329,16 @@ class WebServer:
                         stats["total_messages"] += len(fp.readlines())
                 except Exception:
                     pass
+
+        # v0.3.0：追加 SQLite 索引统计
+        engine = getattr(self.plugin, "engine", None)
+        if engine is not None:
+            try:
+                engine_stats = await engine.stats()
+                stats["sqlite_documents"] = engine_stats["total_documents"]
+                stats["vector_enabled"] = engine_stats["vector_enabled"]
+            except Exception as e:
+                logger.error(f"[WebUI] SQLite 统计失败: {e}")
 
         stats["total_size_mb"] = round(stats["total_size_mb"], 2)
         return web.json_response(stats)
