@@ -427,7 +427,7 @@
                 const s = document.createElement("script");
                 s.src = BRIDGE_URL;
                 s.onload = () => { bridgeScriptLoaded = true; resolve(); };
-                s.onerror = () => reject(new Error("bridge-sdk.js 加载失败"));
+                s.onerror = () => reject(new Error("bridge-sdk.js 加载失败（Dashboard 未注入 Bridge 环境）"));
                 document.head.appendChild(s);
             });
         }
@@ -443,15 +443,27 @@
                         loadBridgeScript().then(check).catch(reject);
                         return;
                     }
-                    reject(new Error("Bridge timeout"));
+                    reject(new Error("Bridge timeout（页面未在 Dashboard 内嵌环境中运行）"));
                 };
                 check();
                 setTimeout(() => { if (!bridgeReady) reject(new Error("Bridge timeout")); }, timeout);
             });
         }
 
+        // 统一给所有 bridge 调用加超时兜底：即使 bridge / 后端一直不返回，
+        // 也绝不会让页面永远卡在"检测中…"，而是抛错由调用方给出可操作提示。
+        function withTimeout(promise, ms, label) {
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error(label || "请求超时")), ms);
+                promise.then(
+                    (v) => { clearTimeout(timer); resolve(v); },
+                    (e) => { clearTimeout(timer); reject(e); }
+                );
+            });
+        }
+
         async function bridgeApi(method, path, params) {
-            await waitForBridge();
+            await withTimeout(waitForBridge(), 8000, "Bridge 连接超时（请确认已登录 Dashboard）");
             const buildEndpoint = (p) => String(p).replace(/^\/+/, "").replace(/\/+/g, "/");
             if (method === "GET") {
                 const qp = path.indexOf("?");
@@ -459,11 +471,11 @@
                     const base = path.substring(0, qp);
                     const qs = path.substring(qp + 1);
                     const q = {}; new URLSearchParams(qs).forEach((v, k) => { q[k] = v; });
-                    return await window.AstrBotPluginPage.apiGet(buildEndpoint(base), q);
+                    return await withTimeout(window.AstrBotPluginPage.apiGet(buildEndpoint(base), q), 8000, "接口请求超时");
                 }
-                return await window.AstrBotPluginPage.apiGet(buildEndpoint(path), {});
+                return await withTimeout(window.AstrBotPluginPage.apiGet(buildEndpoint(path), {}), 8000, "接口请求超时");
             }
-            return await window.AstrBotPluginPage.apiPost(buildEndpoint(path), params || {});
+            return await withTimeout(window.AstrBotPluginPage.apiPost(buildEndpoint(path), params || {}), 8000, "接口请求超时");
         }
 
         async function apiGet(path, params) {
@@ -687,10 +699,15 @@
             } catch (e) {
                 // 不再静默吞掉错误：让协作页能看出是连接问题而非“未加载”
                 const isAuth = isAuthError(e.message);
-                $("collab-lm-desc").textContent = isAuth ? "接口鉴权失败（需登录 Dashboard）" : ("加载失败: " + (e.message || e));
-                $("collab-sl-desc").textContent = isAuth ? "接口鉴权失败（需登录 Dashboard）" : ("加载失败: " + (e.message || e));
+                const msg = (isAuth ? "接口鉴权失败（需登录 Dashboard）" : ("加载失败: " + (e.message || e)));
+                $("collab-lm-desc").textContent = msg;
+                $("collab-sl-desc").textContent = msg;
                 $("collab-lm-dot").className = "dot-badge off";
                 $("collab-sl-dot").className = "dot-badge off";
+                if (e.message && e.message.indexOf("超时") !== -1) {
+                    $("collab-lm-desc").textContent = "接口超时（请确认已登录 Dashboard / 插件已加载）";
+                    $("collab-sl-desc").textContent = "接口超时（请确认已登录 Dashboard / 插件已加载）";
+                }
             }
         }
 
@@ -717,7 +734,7 @@
                 setDiag("bridge", true, "已连接");
             } catch (e) {
                 setDiag("bridge", false, "无法连接: " + (e.message || e));
-                renderDiagTip("无法与插件后端建立连接（Bridge 失败）。请刷新页面；若仍失败，可能是 Dashboard 认证或插件未加载导致。");
+                renderDiagTip("无法与插件后端建立连接（Bridge 失败）：<code>" + escapeHtml(e.message || e) + "</code>。<br>▶ 请在 <b>AstrBot Dashboard</b> 内打开此页面（不要直接浏览器访问静态页）；<br>▶ 先登录 Dashboard 保持会话；<br>▶ 若仍失败，请检查插件是否已成功加载（插件列表里是否显示「聊天记录备份」且无红色报错）。");
                 return;
             }
 

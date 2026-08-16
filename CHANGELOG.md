@@ -4,13 +4,23 @@
 
 ## [v0.4.6] - 2026-08-17
 
-> Dashboard 图标兼容性优化 + 文档同步更新。
+> 新增插件 Logo、Dashboard「检测中…」卡死修复、图标兼容性优化与文档同步更新。
+
+### Added
+- **新增插件 Logo**（`logo.png`，256×256，1:1）：修复 AstrBot 插件市场/插件列表卡片图标丢失、显示默认图标的问题。此前仓库缺少 AstrBot 要求的 `logo.png`，导致插件卡片一直用默认占位图标。
+
+### Changed
+- **Dashboard 所有 Bridge API 调用增加统一超时兜底（`withTimeout`，8s）**：即使 Bridge SDK 未就绪或后端接口一直不返回，也绝不会让页面永远卡在「检测中…」，而是超时报错并给出可操作提示。
+- **Bridge 失败提示更明确**：区分「未在 Dashboard 内嵌环境运行」「Bridge SDK 未注入」「接口请求超时」等情况，引导先登录 Dashboard、确认插件已加载。
+- **协作页（LivingMemory / Self-Learning）超时提示**：不再笼统显示「加载失败」，超时时明确提示「接口超时（请确认已登录 Dashboard / 插件已加载）」。
 
 ### Fixed
 - **Dashboard 侧边栏/顶部图标由 emoji 改为内联 SVG**：在部分系统字体或 AstrBot Dashboard iframe 环境下，纯 emoji（📊💬🔍🤝📚🌓⟳）可能无法渲染成彩色图形（显示为空白/方块）。改用内联 SVG 图标后，无论何种环境都能稳定显示，且随主题/激活态变色。
+- 修复 Dashboard 诊断面板在 Bridge 未就绪时无限「检测中…」的问题。
 
 ### Docs
 - 修正 `docs/ARCHITECTURE.md`、`docs/ASTRBOT_DEV_REFERENCE.md`、`docs/DASHBOARD_AUTH.md` 中残留的旧插件名 `astrbot_plugin_history` → `astrbot_plugin_chat_backup`，与插件实际名称保持一致，避免误导。
+
 
 ## [v0.4.5] - 2026-08-17
 
