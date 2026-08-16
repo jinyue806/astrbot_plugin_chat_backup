@@ -20,7 +20,7 @@
 ### 安装
 
 ```
-plugin i https://github.com/Omnitopia/astrbot_plugin_history
+plugin i https://github.com/Omnitopia/astrbot_plugin_chat_backup
 ```
 
 或 在 WebUI 的插件市场中搜索「聊天记录备份」。
@@ -101,7 +101,7 @@ docker run ... -p 8866:8866 ...
 /backup export
 ```
 
-导出两个文件到 `{astrbot_data}/plugin_data/astrbot_plugin_history/collab/`：
+导出两个文件到 `{astrbot_data}/plugin_data/astrbot_plugin_chat_backup/collab/`：
 
 - `export.jsonl` — 通用 user→bot 对话对
 - `livingmemory_transfer.json` — LivingMemory 兼容导入格式
@@ -141,7 +141,7 @@ Agent 检索工具 `search_chat_backup` 优先通过 `add_llm_tools` 注册（�
 备份文件保存在 AstrBot 数据目录下：
 
 ```
-{astrbot_data}/plugin_data/astrbot_plugin_history/
+{astrbot_data}/plugin_data/astrbot_plugin_chat_backup/
 ├── chat_backup.db            # SQLite 索引（BM25 FTS5）
 ├── chat_backup_docs.db       # FAISS 向量库文档存储（可选）
 ├── chat_backup.index         # FAISS 向量索引（可选）
@@ -181,7 +181,7 @@ A: 几乎不会。插件使用 JSONL 追加写入模式，每条消息只需几�
 ### Q: 备份在哪里 / 什么时候备份 / 备份了什么？
 A: 发 `/backup stats` 一次看全：
 
-- **📍 备份位置**：`{astrbot_data}/plugin_data/astrbot_plugin_history/`（完整路径会显示在输出里）；
+- **📍 备份位置**：`{astrbot_data}/plugin_data/astrbot_plugin_chat_backup/`（完整路径会显示在输出里）；
 - **🕐 备份时间**：插件**实时**备份——收到每条消息（用户或机器人回复）都会立即追加写入，并显示最近一条备份的时间；
 - **📄 备份内容**：用户消息 + 机器人回复，含时间戳、发送者、所属会话（私聊/群聊），按 QQ 号/群号分别存为 JSONL 文件，并同步写入 SQLite 索引供检索。
 
@@ -212,17 +212,17 @@ A: 先在「概览」页运行底部的「🔬 数据与连接自检」，它会
   若仍为 0，请检查插件配置 `enable_private` / `enable_group` 是否被关闭，以及白名单/黑名单是否误拦截；
 - **数据目录不存在** → 插件尚未写入任何文件，同样先产生对话。
 
-> 数据目录通常位于 `{astrbot_data}/plugin_data/astrbot_plugin_history/`，可查看自检面板显示的具体路径。
+> 数据目录通常位于 `{astrbot_data}/plugin_data/astrbot_plugin_chat_backup/`，可查看自检面板显示的具体路径。
 
 ### Q: 插件加载报「不受支持的配置类型 str」/ 配置不生效？
 A: `_conf_schema.json` 中 `webui_password` 曾误用 `"type": "str"`（AstrBot 不支持该类型，应为 `string`），
-已修正。若你仍加载旧版本，请更新插件；若自定义过配置，删除 `data/config/astrbot_plugin_history_config.json`
+已修正。若你仍加载旧版本，请更新插件；若自定义过配置，删除 `data/config/astrbot_plugin_chat_backup_config.json`
 后重载插件即可按新 Schema 重新生成。
 
 ### Q: 为什么之前 Dashboard 自检面板一直是「-」/ 空壳子？
 A: 除了鉴权问题外，还有一处接口规范坑：`self_check` 返回的内层数据里带了 `status` 字段，
 与 Dashboard bridge 的 `{"status":"ok","data":...}` 解包规则冲突，导致前端取到 `undefined`。
-已在 v0.4.3 修复（去掉内层 `status`，并让前端直接消费 bridge 解包后的业务数据）。
+已在 v0.4.4 修复（去掉内层 `status`，并让前端直接消费 bridge 解包后的业务数据）。
 
 ### 📚 开发文档参考
 
@@ -238,7 +238,7 @@ A: 除了鉴权问题外，还有一处接口规范坑：`self_check` 返回的�
 ### 🗂 项目结构
 
 ```
-astrbot_plugin_history/
+astrbot_plugin_chat_backup/
 ├── main.py                    # 插件主文件：备份引擎 BackupEngine + Star 消息监听
 ├── metadata.yaml              # 插件元数据
 ├── _conf_schema.json          # 配置项定义

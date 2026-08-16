@@ -1,4 +1,4 @@
-name: astrbot_plugin_history
+name: astrbot_plugin_chat_backup
 display_name: 聊天记录备份
 desc: 实时备份聊天记录，支持混合检索（BM25+FAISS）语义搜索，并兼容 LivingMemory 长期记忆与 Self-Learning 自主学习。
 help: |
@@ -33,7 +33,8 @@ help: |
   http://localhost:8866
   
   📁 数据位置：
-  {astrbot_data}/plugin_data/astrbot_plugin_history/
-version: v0.4.3
+  {astrbot_data}/plugin_data/astrbot_plugin_chat_backup/
+  （若旧版本数据在 astrbot_plugin_history 目录，插件会自动兼容读取）
+version: v0.4.4
 author: OmniTopia
-repo: https://github.com/Omnitopia/astrbot_plugin_history
+repo: https://github.com/Omnitopia/astrbot_plugin_chat_backup
