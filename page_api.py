@@ -3,12 +3,16 @@
 
 职责：
 1. 为 AstrBot 官方插件页面注册原生 Web API。
-2. 支持搜索和统计功能。
+2. 支持统计、会话列表、消息浏览和搜索功能。
+3. 与独立 WebUI（web_server.py）共用引擎，提供一致的浏览体验。
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import traceback
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("astrbot")
@@ -33,64 +37,265 @@ class PluginPageApi:
             "History plugin page stats",
         )
         register(
+            f"{PAGE_API_PREFIX}/chats",
+            self.list_chats,
+            ["GET"],
+            "History plugin page chat list",
+        )
+        register(
+            f"{PAGE_API_PREFIX}/chat",
+            self.get_chat,
+            ["GET"],
+            "History plugin page chat messages",
+        )
+        register(
             f"{PAGE_API_PREFIX}/search",
             self.search,
             ["GET"],
             "History plugin page search",
         )
+        register(
+            f"{PAGE_API_PREFIX}/collab",
+            self.collab_status,
+            ["GET"],
+            "History plugin page collab status",
+        )
 
+    # ------------------------------------------------------------------
+    # 统计
+    # ------------------------------------------------------------------
     async def get_stats(self):
         """获取统计信息"""
         if not self.plugin.engine:
             return {"status": "error", "message": "引擎未初始化"}
         try:
-            total = await self.plugin.engine.get_total_count()
-            private = await self.plugin.engine.get_private_count()
-            group = await self.plugin.engine.get_group_count()
+            data_dir = self.plugin.data_dir
+            total = 0
+            private = 0
+            group = 0
+            total_chats = 0
+            total_size_mb = 0.0
+            vector_enabled = False
+            total_documents = 0
+
+            if data_dir.exists():
+                for f in data_dir.glob("*.jsonl"):
+                    total_chats += 1
+                    total_size_mb += f.stat().st_size / (1024 * 1024)
+                    try:
+                        with open(f, "r", encoding="utf-8") as fp:
+                            count = len(fp.readlines())
+                            total += count
+                            if "_group" in f.name:
+                                group += count
+                            else:
+                                private += count
+                    except Exception:
+                        pass
+
+            # 优先使用引擎统计（更精确，含 SQLite 索引）
+            engine_stats = await self.plugin.engine.stats()
+            total_documents = engine_stats.get("total_documents", 0)
+            vector_enabled = engine_stats.get("vector_enabled", False)
+            if total_documents:
+                # SQLite 更权威时覆盖
+                pass
+            total_size_mb = round(total_size_mb, 2)
+
+            collab = getattr(self.plugin, "collaboration", None)
+            collab_status = collab.status() if collab else {}
+
             return {
                 "status": "ok",
                 "data": {
                     "total": total,
+                    "total_documents": total_documents,
                     "private_count": private,
                     "group_count": group,
+                    "total_chats": total_chats,
+                    "total_size_mb": total_size_mb,
+                    "vector_enabled": vector_enabled,
+                    "collab": collab_status,
                 },
             }
         except Exception as e:
-            import traceback
             logger.error(f"获取统计失败: {e}\n{traceback.format_exc()}")
             return {"status": "error", "message": str(e)}
 
+    # ------------------------------------------------------------------
+    # 会话列表
+    # ------------------------------------------------------------------
+    async def list_chats(self):
+        """获取聊天会话列表"""
+        if not self.plugin.engine:
+            return {"status": "error", "message": "引擎未初始化"}
+        try:
+            data_dir = self.plugin.data_dir
+            chats = []
+            filter_type = self._query_param("type", "all")
+
+            if data_dir.exists():
+                for f in sorted(data_dir.glob("*.jsonl")):
+                    parts = f.stem.rsplit("_", 1)
+                    if len(parts) == 2:
+                        chat_id, chat_type = parts
+                    else:
+                        chat_id = f.stem
+                        chat_type = "unknown"
+
+                    if filter_type != "all" and chat_type != filter_type:
+                        continue
+
+                    msg_count = 0
+                    last_msg = None
+                    try:
+                        with open(f, "r", encoding="utf-8") as fp:
+                            lines = fp.readlines()
+                            msg_count = len(lines)
+                            if lines:
+                                last_msg = json.loads(lines[-1])
+                    except Exception:
+                        pass
+
+                    chats.append(
+                        {
+                            "filename": f.name,
+                            "chat_id": chat_id,
+                            "type": chat_type,
+                            "message_count": msg_count,
+                            "size_kb": round(f.stat().st_size / 1024, 1),
+                            "last_message": (
+                                (last_msg.get("content", "") or "")[:60]
+                                if last_msg
+                                else ""
+                            ),
+                            "last_time": last_msg.get("timestamp", 0) if last_msg else 0,
+                        }
+                    )
+
+            chats.sort(key=lambda x: x.get("last_time") or 0, reverse=True)
+            return {"status": "ok", "data": {"items": chats, "total": len(chats)}}
+        except Exception as e:
+            logger.error(f"获取会话列表失败: {e}\n{traceback.format_exc()}")
+            return {"status": "error", "message": str(e)}
+
+    # ------------------------------------------------------------------
+    # 单个会话消息
+    # ------------------------------------------------------------------
+    async def get_chat(self):
+        """获取单个会话的消息（分页）"""
+        if not self.plugin.engine:
+            return {"status": "error", "message": "引擎未初始化"}
+        try:
+            filename = self._query_param("filename", "")
+            if not filename:
+                return {"status": "error", "message": "缺少 filename 参数"}
+
+            file_path = self.plugin.data_dir / filename
+            if not file_path.exists():
+                return {"status": "error", "message": "会话不存在"}
+
+            page = int(self._query_param("page", "1") or 1)
+            page_size = int(self._query_param("size", "50") or 50)
+            page = max(1, page)
+            page_size = max(1, min(page_size, 200))
+
+            messages = []
+            total = 0
+            with open(file_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+                total = len(lines)
+                start = max(0, total - page * page_size)
+                end = total - (page - 1) * page_size
+                for line in lines[start:end]:
+                    try:
+                        messages.append(json.loads(line.strip()))
+                    except Exception:
+                        pass
+                messages.reverse()
+
+            return {
+                "status": "ok",
+                "data": {
+                    "messages": messages,
+                    "total": total,
+                    "page": page,
+                    "page_size": page_size,
+                },
+            }
+        except Exception as e:
+            logger.error(f"获取会话消息失败: {e}\n{traceback.format_exc()}")
+            return {"status": "error", "message": str(e)}
+
+    # ------------------------------------------------------------------
+    # 搜索
+    # ------------------------------------------------------------------
     async def search(self):
         """搜索聊天记录"""
         if not self.plugin.engine:
             return {"status": "error", "message": "引擎未初始化"}
 
         try:
-            from astrbot.api.web import request
-
-            query = request.query.get("q", "")
-
+            query = self._query_param("q", "").strip()
             if not query:
                 return {"status": "ok", "data": {"items": [], "total": 0}}
 
-            # 执行搜索 —— 使用 engine.search()，与 WebUI 保持一致
             top_k = 20
+            try:
+                top_k = int(self._query_param("k", "20") or "20")
+            except (TypeError, ValueError):
+                top_k = 20
+            top_k = max(1, min(top_k, 50))
+
             results = await self.plugin.engine.search(query=query, k=top_k)
 
             items = []
             for r in results:
                 meta = r.metadata if isinstance(r.metadata, dict) else {}
-                items.append({
-                    "id": r.doc_id,
-                    "content": r.content,
-                    "timestamp": meta.get("timestamp", 0),
-                    "chat_id": meta.get("chat_id", ""),
-                    "role": meta.get("role", ""),
-                    "score": round(r.final_score, 4),
-                })
+                items.append(
+                    {
+                        "id": r.doc_id,
+                        "content": r.content,
+                        "timestamp": meta.get("timestamp", 0),
+                        "chat_id": meta.get("chat_id", ""),
+                        "role": meta.get("role", ""),
+                        "sender_name": meta.get("sender_name", ""),
+                        "is_group": bool(meta.get("is_group", False)),
+                        "score": round(r.final_score, 4),
+                    }
+                )
 
             return {"status": "ok", "data": {"items": items, "total": len(items)}}
         except Exception as e:
-            import traceback
             logger.error(f"搜索失败: {e}\n{traceback.format_exc()}")
             return {"status": "error", "message": str(e)}
+
+    # ------------------------------------------------------------------
+    # 协作状态
+    # ------------------------------------------------------------------
+    async def collab_status(self):
+        """获取跨插件协作状态"""
+        collab = getattr(self.plugin, "collaboration", None)
+        if collab is None:
+            return {"status": "ok", "data": {"available": False}}
+        try:
+            return {"status": "ok", "data": collab.status()}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    # ------------------------------------------------------------------
+    # 工具
+    # ------------------------------------------------------------------
+    def _query_param(self, key: str, default: Any = None) -> Any:
+        """从 astrbot.api.web.request 读取查询参数（兼容不同版本）"""
+        try:
+            from astrbot.api.web import request
+
+            if hasattr(request, "query"):
+                val = request.query.get(key, default)
+                if val is None and default is not None:
+                    return default
+                return val
+        except Exception:
+            pass
+        return default

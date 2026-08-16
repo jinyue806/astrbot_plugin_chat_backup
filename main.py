@@ -522,6 +522,8 @@ class Main(Star):
         self.web_server = None
         self.engine: Optional[BackupEngine] = None
         self._search_tool = None
+        self.collaboration = None
+        self._page_api = None
 
         # 获取插件数据目录 - 遵循 AstrBot 插件存储规范
         plugin_name = getattr(self, "name", "astrbot_plugin_history")
@@ -551,13 +553,42 @@ class Main(Star):
         except Exception as e:
             logger.error(f"❌ 备份引擎初始化失败: {e}", exc_info=True)
 
-        # 注册 Agent 工具
+        # 初始化跨插件协作层（能力检测 + 历史回填 + 双向打通）
+        self.collaboration = None
+        try:
+            from .collaboration import CollaborationManager
+
+            self.collaboration = CollaborationManager(self, config=self.config)
+            self.collaboration.detect_plugins()
+        except Exception as e:
+            logger.warning(f"跨插件协作层初始化失败（不影响插件主功能）: {e}")
+
+        # 注册 Dashboard 官方插件页面 API（旧版 AstrBot 无该 API 时优雅降级）
+        try:
+            from .page_api import PluginPageApi
+
+            self._page_api = PluginPageApi(self)
+            self._page_api.register_routes()
+            logger.info("🖥️ 已注册 Dashboard 内嵌插件页面 API")
+        except Exception as e:
+            logger.warning(f"Dashboard 内嵌页面 API 注册失败（不影响独立 WebUI）: {e}")
+
+        # 注册 Agent 工具（优先 add_llm_tools，与 LivingMemory 一致，回退 register_tool）
         try:
             from .tools import SearchChatBackupTool
 
             self._search_tool = SearchChatBackupTool(context=self.context, engine=self.engine)
-            self.context.register_tool(self._search_tool)
-            logger.info("🔧 已注册 Agent 工具: search_chat_backup")
+            registered = False
+            if self.collaboration is not None:
+                registered = self.collaboration.register_search_tool(self._search_tool)
+            else:
+                try:
+                    self.context.register_tool(self._search_tool)
+                    registered = True
+                except Exception:
+                    registered = False
+            logger.info("🔧 已注册 Agent 工具: search_chat_backup" if registered
+                        else "⚠️ Agent 工具注册失败（不影响插件主功能）")
         except Exception as e:
             logger.warning(f"Agent 工具注册失败（不影响插件主功能）: {e}")
 
@@ -613,6 +644,12 @@ class Main(Star):
 
         elif sub_command == "rebuild":
             yield event.plain_result(await self._handle_rebuild())
+
+        elif sub_command == "export":
+            yield event.plain_result(await self._handle_export(arg))
+
+        elif sub_command == "status":
+            yield event.plain_result(await self._handle_collab_status())
 
         else:
             yield event.plain_result(self._backup_help())
@@ -700,6 +737,90 @@ class Main(Star):
             logger.error(f"重建失败: {e}", exc_info=True)
             return f"❌ 索引重建失败: {e}"
 
+    async def _handle_export(self, arg: str) -> str:
+        """处理 export 子命令：导出对话对供 LivingMemory / self_learning 回填。
+
+        用法：
+            /backup export              -> 导出到 data_dir/collab/export.jsonl
+            /backup export backfill=<url> [limit=<n>]
+                                        -> 直接回填给 self_learning Hub API
+        """
+        if self.collaboration is None:
+            return "❌ 协作层未初始化，无法导出。"
+
+        # 解析参数
+        limit = 0
+        backfill_url = None
+        for token in (arg or "").split():
+            if token.startswith("limit="):
+                try:
+                    limit = max(0, int(token.split("=", 1)[1]))
+                except (ValueError, IndexError):
+                    limit = 0
+            elif token.startswith("backfill="):
+                backfill_url = token.split("=", 1)[1].strip().strip('"\'')
+
+        if backfill_url:
+            result = await self.collaboration.backfill_to_self_learning(
+                base_url=backfill_url, limit=limit or 200
+            )
+            lines = [f"📤 回填 self_learning 结果："]
+            lines.append(f"✅ 成功推送: {result.get('pushed', 0)} 条")
+            if result.get("failed"):
+                lines.append(f"❌ 失败: {result.get('failed')} 条")
+            if result.get("error"):
+                lines.append(f"⚠️ 错误: {result.get('error')}")
+            if result.get("exported"):
+                lines.append(f"📦 已导出: {result.get('exported')} 条（sync 已关闭）")
+            return "\n".join(lines)
+
+        # 默认导出到 data_dir/collab/export.jsonl
+        dest = self.data_dir / "collab" / "export.jsonl"
+        try:
+            pairs = self.collaboration.export_dialogue_pairs(limit=limit)
+            from .collaboration import export_pairs_to_json
+
+            written = export_pairs_to_json(pairs, dest)
+            # 同时导出 LivingMemory 兼容格式
+            transfer = self.collaboration.build_livingmemory_transfer(limit=limit)
+            lm_dest = self.data_dir / "collab" / "livingmemory_transfer.json"
+            lm_dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(lm_dest, "w", encoding="utf-8") as f:
+                json.dump(transfer, f, ensure_ascii=False, indent=2, default=str)
+
+            collab_status = self.collaboration.status()
+            lines = [f"📦 已导出 {written} 条对话对："]
+            lines.append(f"📁 通用对话对: {dest}")
+            lines.append(f"🧠 LivingMemory 格式: {lm_dest}")
+            lines.append(f"🤝 LivingMemory 检测: {'✅ 已加载' if collab_status['livingmemory_detected'] else '❌ 未加载'}")
+            lines.append(f"🎓 Self-Learning 检测: {'✅ 已加载' if collab_status['self_learning_detected'] else '❌ 未加载'}")
+            lines.append("")
+            lines.append("💡 回填到 self_learning 可用：/backup export backfill=<独立WebUI地址> [limit=<n>]")
+            return "\n".join(lines)
+        except Exception as e:
+            logger.error(f"导出失败: {e}", exc_info=True)
+            return f"❌ 导出失败: {e}"
+
+    async def _handle_collab_status(self) -> str:
+        """处理 status 子命令：展示跨插件协作状态。"""
+        if self.collaboration is None:
+            return "❌ 协作层未初始化。"
+        status = self.collaboration.status()
+        lines = [
+            "🤝 跨插件协作状态",
+            "----------------",
+            f"LivingMemory: {'✅ 已加载' if status['livingmemory_detected'] else '❌ 未加载'}",
+            f"Self-Learning: {'✅ 已加载' if status['self_learning_detected'] else '❌ 未加载'}",
+            f"回填 self_learning: {'开' if status['backfill_to_self_learning'] else '关'}",
+            f"导出 LivingMemory: {'开' if status['export_to_livingmemory'] else '关'}",
+            "",
+            "💡 本插件定位为『全量保真消息中枢』：",
+            "   - 记忆提炼 -> 委托 LivingMemory",
+            "   - 风格学习 -> 委托 Self-Learning",
+            "   - 本插件只做保真备份 + 语义检索",
+        ]
+        return "\n".join(lines)
+
     def _backup_help(self) -> str:
         return (
             "📚 聊天记录备份插件 v0.3.0 命令帮助\n"
@@ -708,6 +829,8 @@ class Main(Star):
             "🗑️ /backup delete <id> — 删除指定记录（ID 来自搜索结果）\n"
             "📊 /backup stats — 查看统计信息\n"
             "🔄 /backup rebuild — 重建检索索引\n"
+            "📦 /backup export [backfill=<url>] [limit=<n>] — 导出/回填对话对\n"
+            "🤝 /backup status — 查看跨插件协作状态\n"
             "❓ /backup help — 显示本帮助\n"
         )
 
