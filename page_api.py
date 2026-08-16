@@ -408,13 +408,14 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     async def self_check(self):
         """返回插件运行状态、引擎健康度与路由注册自检，便于排查 Dashboard 页面异常。"""
-        # 注意：不要在内层业务数据里放 "status" 键。
-        # bridge 对 {"status":"ok","data":value} 会解包为 value；若 value 内又含
-        # status 字段，前端 apiGet 会误判为完整包装导致取到 undefined。
+        # 注意：不要在 report 内再放一个 "status" 键。
+        # Dashboard bridge 会对 {"status":"ok","data":value} 自动解包成 value，
+        # 若 report 内部还带 status，前端用 data.status 判断会误判并取到 undefined。
         report = {
             "plugin_name": self.plugin_name,
             "engine": {"initialized": False, "reason": None},
             "data_dir": {"exists": False, "path": None},
+            "webui": {"running": False, "port": None, "password_protected": False},
             "routes": [],
             "collab": {},
             "bridge_api": True,
@@ -449,6 +450,16 @@ class PluginPageApi:
                     report["engine"]["stats_error"] = str(e)
         except Exception as e:
             report["engine"]["reason"] = str(e)
+
+        # WebUI 状态
+        try:
+            web_server = getattr(self.plugin, "web_server", None)
+            if web_server is not None:
+                report["webui"]["running"] = True
+                report["webui"]["port"] = web_server.port
+                report["webui"]["password_protected"] = bool(web_server.password)
+        except Exception as e:
+            report["webui"]["reason"] = str(e)
 
         # 协作状态
         try:

@@ -32,6 +32,7 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_chat_backup
 /backup delete <id>         # 删除指定记录（ID 来自搜索结果）
 /backup stats               # 查看备份位置 / 时间 / 内容统计
 /backup files               # 查看备份文件清单
+/backup diag                # 运行插件诊断，排查各模块状态
 /backup rebuild             # 重建检索索引
 /backup export              # 导出对话对（供其他插件回填）
 /backup status              # 查看跨插件协作状态
@@ -131,7 +132,7 @@ Agent 检索工具 `search_chat_backup` 优先通过 `add_llm_tools` 注册（�
 | `max_file_size_mb` | int | 10 | 单文件最大大小（MB） |
 | `enable_webui` | bool | true | 是否启用 WebUI |
 | `webui_port` | int | 8866 | WebUI 端口号 |
-| `webui_password` | str | "" | WebUI 访问密码，为空则不启用验证（云服务器部署建议设置）|
+| `webui_password` | string | "" | WebUI 访问密码，为空则不启用验证（云服务器部署建议设置，已标记 `_secret`，密文保存）|
 | `search_top_k` | int | 10 | `/backup search` 默认返回的检索结果数量 |
 | `sync_to_self_learning` | bool | true | 是否导出/回填历史对话对给 Self-Learning |
 | `sync_to_livingmemory` | bool | true | 是否导出 LivingMemory 可导入格式 |
@@ -213,6 +214,25 @@ A: 先在「概览」页运行底部的「🔬 数据与连接自检」，它会
 - **数据目录不存在** → 插件尚未写入任何文件，同样先产生对话。
 
 > 数据目录通常位于 `{astrbot_data}/plugin_data/astrbot_plugin_chat_backup/`，可查看自检面板显示的具体路径。
+
+### 📦 工程规范
+
+本插件借鉴了 GitHub 上高星 AstrBot 插件的工程最佳实践：
+
+- **插件市场可发现性**：`metadata.yaml` 补齐 `short_desc` / `tags` / `features` / `keywords` / `license` / `astrbot_version` / `support_platforms` 字段。
+- **配置健壮性**：`_conf_schema.json` 为每个配置项补充 `hint`，敏感项（如 `webui_password`）标记 `_secret` 密文保存。
+- **变更记录**：维护 `CHANGELOG.md` 记录每个版本的行为变更，方便升级排查。
+- **自检可诊断**：Dashboard 自检面板一次展示 Bridge 连接 / 数据目录 / 备份文件数 / 消息数，便于定位「空壳子」问题。
+
+### Q: 插件到底有没有在工作？怎么快速排查？
+A: 在聊天中直接发 `/backup diag`，会返回一份诊断报告：引擎状态、数据目录路径及存在性、JSONL 文件数与消息数、SQLite 索引记录数、向量检索开关、WebUI 状态、跨插件协作检测、关键配置概览，并附排查建议。
+
+### Q: WebUI (8866) 打不开？
+A: 按以下顺序排查：
+1. 确认插件配置 `enable_webui=true`，且 `webui_port` 未被其他程序占用（启动日志会明确提示端口冲突）；
+2. 浏览器访问 `http://你的服务器IP:8866`（Docker 部署需先映射 `-p 8866:8866`）；
+3. 若设置了 `webui_password`，需先登录；连续输错 5 次会锁定 60 秒；
+4. 可通过 `/health` 端点检查插件运行状态（无需登录）。
 
 ### Q: 插件加载报「不受支持的配置类型 str」/ 配置不生效？
 A: `_conf_schema.json` 中 `webui_password` 曾误用 `"type": "str"`（AstrBot 不支持该类型，应为 `string`），
