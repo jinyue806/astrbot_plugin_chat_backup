@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>聊天记录备份</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #f5f5f5;
+            color: #333;
+            padding: 20px;
+        }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { margin-bottom: 20px; font-size: 24px; }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .stat-card {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        .stat-card h3 { font-size: 14px; color: #666; margin-bottom: 8px; }
+        .stat-card .value { font-size: 32px; font-weight: 600; color: #333; }
+        .search-box {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        .search-box input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+        }
+        .search-box button {
+            margin-top: 12px;
+            padding: 10px 24px;
+            background: #4a90e2;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .search-box button:hover { background: #357abd; }
+        .results { background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .result-item {
+            padding: 16px 20px;
+            border-bottom: 1px solid #eee;
+        }
+        .result-item:last-child { border-bottom: none; }
+        .result-item .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .result-item .time { font-size: 12px; color: #999; }
+        .result-item .role { 
+            font-size: 11px; 
+            padding: 2px 8px; 
+            border-radius: 12px;
+            background: #e8f4f8;
+            color: #3498db;
+        }
+        .result-item .role.user { background: #fff3e0; color: #e67e22; }
+        .result-item .content { font-size: 14px; line-height: 1.5; }
+        .result-item .chat-id { font-size: 12px; color: #666; margin-top: 4px; }
+        .result-item .score { font-size: 11px; color: #999; }
+        .loading { padding: 40px; text-align: center; color: #999; }
+        .error { padding: 40px; text-align: center; color: #e74c3c; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📦 聊天记录备份</h1>
+        <div class="stats">
+            <div class="stat-card">
+                <h3>总记录数</h3>
+                <div class="value" id="total-count">加载中...</div>
+            </div>
+            <div class="stat-card">
+                <h3>私聊记录</h3>
+                <div class="value" id="private-count">-</div>
+            </div>
+            <div class="stat-card">
+                <h3>群聊记录</h3>
+                <div class="value" id="group-count">-</div>
+            </div>
+        </div>
+        <div class="search-box">
+            <input type="text" id="search-input" placeholder="搜索聊天记录...">
+            <button onclick="doSearch()">搜索</button>
+        </div>
+        <div class="results" id="results">
+            <div class="loading">输入关键词开始搜索</div>
+        </div>
+    </div>
+    <script>
+        const BRIDGE_URL = "/api/plugin/page/bridge-sdk.js";
+        let bridgeReady = false;
+
+        function waitForBridge(timeout = 5000) {
+            return new Promise((resolve, reject) => {
+                if (window.AstrBotPluginPage) {
+                    window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); });
+                    return;
+                }
+                const start = Date.now();
+                const check = () => {
+                    if (window.AstrBotPluginPage) {
+                        window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); });
+                        return;
+                    }
+                    if (Date.now() - start > timeout) { reject(new Error("Bridge timeout")); return; }
+                    setTimeout(check, 100);
+                };
+                check();
+            });
+        }
+
+        async function bridgeApi(method, path, params) {
+            await waitForBridge();
+            const buildEndpoint = (p) => {
+                const clean = String(p).replace(/^\/+/, "");
+                return clean.replace(/\/+/g, "/");
+            };
+            if (method === "GET") {
+                const qp = path.indexOf("?");
+                if (qp !== -1) {
+                    const base = path.substring(0, qp);
+                    const qs = path.substring(qp + 1);
+                    const q = {}; new URLSearchParams(qs).forEach((v, k) => { q[k] = v; });
+                    return await window.AstrBotPluginPage.apiGet(buildEndpoint(base), q);
+                }
+                return await window.AstrBotPluginPage.apiGet(buildEndpoint(path), {});
+            }
+            return await window.AstrBotPluginPage.apiPost(buildEndpoint(path), params || {});
+        }
+
+        async function doSearch() {
+            const query = document.getElementById('search-input').value.trim();
+            if (!query) return;
+
+            const container = document.getElementById('results');
+            container.innerHTML = '<div class="loading">搜索中...</div>';
+
+            try {
+                const data = await bridgeApi("GET", "page/search?q=" + encodeURIComponent(query));
+                const payload = data.status ? data : { status: "ok", data: data };
+                if (payload.status !== "ok") {
+                    container.innerHTML = `<div class="error">${payload.message || '搜索失败'}</div>`;
+                    return;
+                }
+                displayResults(payload.data.items);
+            } catch (e) {
+                container.innerHTML = `<div class="error">请求失败: ${e.message}</div>`;
+            }
+        }
+
+        function displayResults(items) {
+            const container = document.getElementById('results');
+            if (!items || items.length === 0) {
+                container.innerHTML = '<div class="loading">暂无结果</div>';
+                return;
+            }
+            container.innerHTML = items.map(item => `
+                <div class="result-item">
+                    <div class="header">
+                        <span class="role ${item.role === 'user' ? 'user' : ''}">${item.role === 'user' ? '👤 用户' : '🤖 助手'}</span>
+                        <span class="time">${formatTime(item.timestamp)}</span>
+                    </div>
+                    <div class="content">${escapeHtml(item.content)}</div>
+                    <div class="chat-id">
+                        来自: ${item.chat_id} |
+                        相关度: ${item.score ? item.score.toFixed(3) : '-'}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function formatTime(ts) {
+            if (!ts) return '-';
+            // ts 可能是 ISO 字符串或数字时间戳
+            const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
+            if (isNaN(d.getTime())) return '-';
+            return d.toLocaleString('zh-CN', { hour12: false });
+        }
+
+        function escapeHtml(text) {
+            if (!text) return '';
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // 加载统计
+        async function loadStats() {
+            try {
+                const data = await bridgeApi("GET", "page/stats");
+                // bridge 可能返回完整 {status, data} 或已提取的 data
+                const payload = data.status ? data : { status: "ok", data: data };
+                if (payload.status === "ok") {
+                    const d = payload.data;
+                    document.getElementById('total-count').textContent = d.total || 0;
+                    document.getElementById('private-count').textContent = d.private_count || 0;
+                    document.getElementById('group-count').textContent = d.group_count || 0;
+                } else {
+                    document.getElementById('total-count').textContent = '错误';
+                    document.getElementById('private-count').textContent = '-';
+                    document.getElementById('group-count').textContent = '-';
+                }
+            } catch (e) {
+                document.getElementById('total-count').textContent = '错误';
+                document.getElementById('private-count').textContent = '-';
+                document.getElementById('group-count').textContent = '-';
+            }
+        }
+
+        loadStats();
+
+        // 回车搜索
+        document.getElementById('search-input').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') doSearch();
+        });
+    </script>
+</body>
+</html>
