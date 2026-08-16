@@ -573,6 +573,16 @@ class Main(Star):
             except Exception as e:
                 logger.error(f"❌ WebUI 启动失败: {e}", exc_info=True)
 
+        # 注册 AstrBot Dashboard 插件页面 API（无该能力时优雅降级，不影响独立 WebUI）
+        try:
+            from .page_api import PluginPageApi
+
+            self._page_api = PluginPageApi(self)
+            self._page_api.register_routes()
+            logger.info("📄 已注册 Dashboard 插件页面 API（stats + search）")
+        except Exception as e:
+            logger.warning(f"Dashboard 插件页面 API 注册失败（不影响主功能）: {e}")
+
     # ------------------------------------------------------------------
     # 命令处理
     # ------------------------------------------------------------------

@@ -40,13 +40,37 @@ class PluginPageApi:
         )
 
     async def get_stats(self):
-        """获取统计信息"""
-        if not self.plugin.engine:
+        """获取统计信息
+
+        BackupEngine 只有 `stats()` 和 `search()` 方法，没有
+        `get_total_count()/get_private_count()/get_group_count()`。
+        因此：
+        - 总记录数取 `engine.stats()["total_documents"]`
+        - 私聊/群聊数通过查询 documents 表的 `metadata.is_group` 分类统计
+        """
+        engine = getattr(self.plugin, "engine", None)
+        if engine is None:
             return {"status": "error", "message": "引擎未初始化"}
         try:
-            total = await self.plugin.engine.get_total_count()
-            private = await self.plugin.engine.get_private_count()
-            group = await self.plugin.engine.get_group_count()
+            engine_stats = await engine.stats()
+            total = engine_stats.get("total_documents", 0)
+
+            private = group = 0
+            try:
+                async with engine.bm25_retriever._connect() as db:
+                    cursor = await db.execute(
+                        "SELECT json_extract(metadata, '$.is_group') AS is_group, "
+                        "COUNT(*) FROM documents GROUP BY is_group"
+                    )
+                    async for row in cursor:
+                        # is_group 在 metadata 中为 bool，SQLite 存 0/1；NULL 视为私聊
+                        if row[0]:
+                            group += row[1]
+                        else:
+                            private += row[1]
+            except Exception as e:
+                logger.error(f"分类统计失败: {e}")
+
             return {
                 "status": "ok",
                 "data": {
@@ -62,20 +86,21 @@ class PluginPageApi:
 
     async def search(self):
         """搜索聊天记录"""
-        if not self.plugin.engine:
+        engine = getattr(self.plugin, "engine", None)
+        if engine is None:
             return {"status": "error", "message": "引擎未初始化"}
 
         try:
             from astrbot.api.web import request
 
-            query = request.query.get("q", "")
+            query = (request.query.get("q", "") or "").strip()
 
             if not query:
                 return {"status": "ok", "data": {"items": [], "total": 0}}
 
             # 执行搜索 —— 使用 engine.search()，与 WebUI 保持一致
             top_k = 20
-            results = await self.plugin.engine.search(query=query, k=top_k)
+            results = await engine.search(query=query, k=top_k)
 
             items = []
             for r in results:

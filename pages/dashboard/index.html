@@ -109,23 +109,52 @@
     <script>
         const BRIDGE_URL = "/api/plugin/page/bridge-sdk.js";
         let bridgeReady = false;
+        let bridgeScriptLoaded = false;
+
+        // 手动加载 bridge SDK（AstrBot 未自动注入时的兜底，只加载一次）
+        function loadBridgeScript() {
+            return new Promise((resolve, reject) => {
+                if (window.AstrBotPluginPage) { resolve(); return; }
+                if (bridgeScriptLoaded) { reject(new Error("Bridge load failed")); return; }
+                bridgeScriptLoaded = true;
+                const script = document.createElement('script');
+                script.src = BRIDGE_URL;
+                script.onload = () => {
+                    if (window.AstrBotPluginPage) { resolve(); return; }
+                    reject(new Error("Bridge script loaded but SDK not present"));
+                };
+                script.onerror = () => reject(new Error("Bridge script load failed"));
+                document.head.appendChild(script);
+            });
+        }
 
         function waitForBridge(timeout = 5000) {
             return new Promise((resolve, reject) => {
-                if (window.AstrBotPluginPage) {
-                    window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); });
-                    return;
-                }
                 const start = Date.now();
-                const check = () => {
+                const tryResolve = () => {
                     if (window.AstrBotPluginPage) {
-                        window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); });
-                        return;
+                        const p = window.AstrBotPluginPage.ready ?
+                            window.AstrBotPluginPage.ready() : Promise.resolve();
+                        return p.then(() => { bridgeReady = true; resolve(); });
                     }
-                    if (Date.now() - start > timeout) { reject(new Error("Bridge timeout")); return; }
-                    setTimeout(check, 100);
+                    return Promise.reject();
                 };
-                check();
+                // 已就绪则直接用；否则先手动加载 SDK 兜底，再轮询等待
+                tryResolve().catch(() => {
+                    loadBridgeScript()
+                        .then(tryResolve)
+                        .catch(() => {});
+                    const poll = () => {
+                        tryResolve().catch(() => {
+                            if (Date.now() - start > timeout) {
+                                reject(new Error("Bridge timeout"));
+                                return;
+                            }
+                            setTimeout(poll, 100);
+                        });
+                    };
+                    setTimeout(poll, 100);
+                });
             });
         }
 
