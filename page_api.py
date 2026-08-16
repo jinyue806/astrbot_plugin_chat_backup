@@ -289,6 +289,7 @@ class PluginPageApi:
             "plugin_name": self.plugin_name,
             "engine": {"initialized": False, "reason": None},
             "data_dir": {"exists": False, "path": None},
+            "webui": {"running": False, "port": None, "password_protected": False},
             "routes": [],
             "collab": {},
             "bridge_api": True,
@@ -323,6 +324,16 @@ class PluginPageApi:
                     report["engine"]["stats_error"] = str(e)
         except Exception as e:
             report["engine"]["reason"] = str(e)
+
+        # WebUI 状态
+        try:
+            web_server = getattr(self.plugin, "web_server", None)
+            if web_server is not None:
+                report["webui"]["running"] = True
+                report["webui"]["port"] = web_server.port
+                report["webui"]["password_protected"] = bool(web_server.password)
+        except Exception as e:
+            report["webui"]["reason"] = str(e)
 
         # 协作状态
         try:

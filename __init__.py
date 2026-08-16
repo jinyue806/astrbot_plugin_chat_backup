@@ -4,4 +4,4 @@
 并兼容 LivingMemory 长期记忆与 Self-Learning 自主学习。
 """
 
-__version__ = "v0.4.4"
+__version__ = "v0.4.5"

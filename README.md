@@ -32,6 +32,7 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_history
 /backup delete <id>         # 删除指定记录（ID 来自搜索结果）
 /backup stats               # 查看备份位置 / 时间 / 内容统计
 /backup files               # 查看备份文件清单
+/backup diag                # 运行插件诊断，排查各模块状态
 /backup rebuild             # 重建检索索引
 /backup export              # 导出对话对（供其他插件回填）
 /backup status              # 查看跨插件协作状态
@@ -222,6 +223,16 @@ A: 先在「概览」页运行底部的「🔬 数据与连接自检」，它会
 - **配置健壮性**：`_conf_schema.json` 为每个配置项补充 `hint`，敏感项（如 `webui_password`）标记 `_secret` 密文保存。
 - **变更记录**：维护 `CHANGELOG.md` 记录每个版本的行为变更，方便升级排查。
 - **自检可诊断**：Dashboard 自检面板一次展示 Bridge 连接 / 数据目录 / 备份文件数 / 消息数，便于定位「空壳子」问题。
+
+### Q: 插件到底有没有在工作？怎么快速排查？
+A: 在聊天中直接发 `/backup diag`，会返回一份诊断报告：引擎状态、数据目录路径及存在性、JSONL 文件数与消息数、SQLite 索引记录数、向量检索开关、WebUI 状态、跨插件协作检测、关键配置概览，并附排查建议。
+
+### Q: WebUI (8866) 打不开？
+A: 按以下顺序排查：
+1. 确认插件配置 `enable_webui=true`，且 `webui_port` 未被其他程序占用（启动日志会明确提示端口冲突）；
+2. 浏览器访问 `http://你的服务器IP:8866`（Docker 部署需先映射 `-p 8866:8866`）；
+3. 若设置了 `webui_password`，需先登录；连续输错 5 次会锁定 60 秒；
+4. 可通过 `/health` 端点检查插件运行状态（无需登录）。
 
 ### Q: 插件加载报「不受支持的配置类型 str」/ 配置不生效？
 A: `_conf_schema.json` 中 `webui_password` 曾误用 `"type": "str"`（AstrBot 不支持该类型，应为 `string`），
