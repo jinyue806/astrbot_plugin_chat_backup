@@ -37,7 +37,7 @@ help: |
   📁 数据位置：
   {astrbot_data}/plugin_data/astrbot_plugin_chat_backup/
   （若旧版本数据在 astrbot_plugin_history 目录，插件会自动兼容读取）
-version: v0.4.5
+version: v0.4.6
 author: OmniTopia
 repo: https://github.com/Omnitopia/astrbot_plugin_chat_backup
 license: MIT
