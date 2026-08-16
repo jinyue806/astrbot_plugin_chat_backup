@@ -319,6 +319,7 @@
                         <div class="diag-item"><span class="diag-dot" id="diag-datadir-dot"></span><div><b>数据目录</b><small id="diag-datadir">检测中…</small></div></div>
                         <div class="diag-item"><span class="diag-dot" id="diag-files-dot"></span><div><b>备份文件(JSONL)</b><small id="diag-files">检测中…</small></div></div>
                         <div class="diag-item"><span class="diag-dot" id="diag-msgs-dot"></span><div><b>已备份消息</b><small id="diag-msgs">检测中…</small></div></div>
+                        <div class="diag-item"><span class="diag-dot" id="diag-webui-dot"></span><div><b>独立 WebUI</b><small id="diag-webui">检测中…</small></div></div>
                     </div>
                     <div id="diag-tip" class="diag-tip"></div>
                 </div>
@@ -714,6 +715,7 @@
                     setDiag("datadir", false, "未获取");
                     setDiag("files", false, "未获取");
                     setDiag("msgs", false, "未获取");
+                    setDiag("webui", false, "未获取");
                     renderDiagTip("Dashboard 接口拒绝访问：<code>Missing/Invalid API key</code>。<br>1️⃣ 请先登录 AstrBot Dashboard 保持会话；<br>2️⃣ 或为 API 配置含 plugin 权限的 API Key。<br>详见 docs/DASHBOARD_AUTH.md");
                 } else {
                     setDiag("bridge", false, "自检接口失败");
@@ -724,6 +726,7 @@
 
             const engine = (d && d.engine) || {};
             const datadir = (d && d.data_dir) || {};
+            const webui = (d && d.webui) || {};
             const stats = engine.stats || {};
 
             // 数据目录
@@ -739,6 +742,14 @@
             const docCount = stats.total_documents != null ? stats.total_documents : 0;
             setDiag("files", Number(jsonlCount) > 0 ? true : "warn", String(jsonlCount));
             setDiag("msgs", Number(msgCount) > 0 ? true : "warn", String(msgCount));
+
+            // 独立 WebUI 状态
+            if (webui.running) {
+                const pwdInfo = webui.password_protected ? "🔒密码" : "无密码";
+                setDiag("webui", true, ":" + (webui.port || "8866") + " (" + pwdInfo + ")");
+            } else {
+                setDiag("webui", "warn", "未启动");
+            }
 
             // 汇总建议
             const hasData = Number(msgCount) > 0;
