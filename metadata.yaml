@@ -6,7 +6,7 @@ help: |
   - 自动备份所有聊天记录（私聊 + 群聊）
   - 按 QQ 号/群号分类保存为 JSONL 文件
   - SQLite 索引 + 混合检索（BM25 全文检索 + FAISS 向量检索，RRF 融合）
-  - /backup 命令：search / delete / stats / rebuild / export / status
+  - /backup 命令：search / delete / stats / files / rebuild / export / status
   - 内置 WebUI 可视化浏览与语义检索（独立端口 + AstrBot Dashboard 内嵌页）
   - 跨插件协作：自动检测 LivingMemory / Self-Learning，提供历史回填
   
@@ -23,7 +23,8 @@ help: |
   🔍 检索命令：
   - /backup search <关键词> — 混合检索聊天记录
   - /backup delete <id> — 删除指定记录
-  - /backup stats — 查看统计信息
+  - /backup stats — 查看备份位置 / 时间 / 内容统计
+  - /backup files — 查看备份文件清单
   - /backup rebuild — 重建检索索引
   - /backup export [backfill=<url>] [limit=<n>] — 导出/回填对话对
   - /backup status — 查看跨插件协作状态
@@ -33,6 +34,6 @@ help: |
   
   📁 数据位置：
   {astrbot_data}/plugin_data/astrbot_plugin_history/
-version: v0.4.1
+version: v0.4.2
 author: OmniTopia
 repo: https://github.com/Omnitopia/astrbot_plugin_history
