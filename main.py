@@ -1,5 +1,5 @@
 """
-AstrBot Plugin: 聊天记录备份 v0.4.3
+AstrBot Plugin: 聊天记录备份 v0.4.4
 ====================================
 实时备份聊天记录，支持混合检索（BM25 + FAISS）语义搜索。
 
@@ -78,12 +78,45 @@ class BackupEngine:
         return None
 
     async def initialize(self):
-        """初始化数据库和索引"""
-        await self.bm25_retriever.initialize()
-        await self._create_documents_table()
-        await self._init_vector_retriever()
-        # 启动时自动迁移历史 JSONL 记录到 SQLite
-        await self._migrate_jsonl_if_needed()
+        """初始化数据库和索引
+
+        容错策略：即使 BM25/FTS5 不可用，也要让 JSONL 存储正常工作，
+        避免"空壳子"——消息能存 JSONL、WebUI/自检能读到数据。
+        """
+        errors = []
+
+        # 1. 初始化 FTS5 虚拟表（失败不阻塞，降级为纯 JSONL + documents 表）
+        try:
+            await self.bm25_retriever.initialize()
+        except Exception as e:
+            logger.error(f"⚠️ FTS5 索引初始化失败（将降级为纯 JSONL 存储）: {e}")
+            errors.append(f"fts5: {e}")
+
+        # 2. 创建 documents 表（如果 FTS5 失败，此表仍可独立创建，用于存检索记录）
+        try:
+            await self._create_documents_table()
+        except Exception as e:
+            logger.error(f"⚠️ documents 表创建失败: {e}")
+            errors.append(f"documents: {e}")
+
+        # 3. 初始化向量检索器（可选）
+        try:
+            await self._init_vector_retriever()
+        except Exception as e:
+            logger.error(f"⚠️ 向量检索初始化失败: {e}")
+            errors.append(f"vector: {e}")
+
+        # 4. 迁移历史 JSONL 到 SQLite（如果 SQLite 不可用则跳过，不阻塞启动）
+        try:
+            await self._migrate_jsonl_if_needed()
+        except Exception as e:
+            logger.error(f"⚠️ JSONL 迁移失败（不影响 JSONL 存储）: {e}")
+            errors.append(f"migrate: {e}")
+
+        if errors:
+            logger.warning(f"备份引擎部分初始化失败（{len(errors)} 项），JSONL 存储仍可用: {'; '.join(errors)}")
+        else:
+            logger.info("✅ 备份引擎初始化完成（SQLite + BM25 + 可选 FAISS）")
 
     async def _init_vector_retriever(self):
         """按需初始化向量检索器（未配置 Embedding Provider 时优雅降级为纯 BM25）"""
@@ -555,7 +588,7 @@ class BackupEngine:
 
 
 class Main(Star):
-    """聊天记录备份插件 v0.4.3
+    """聊天记录备份插件 v0.4.4
 
     功能：
     - 实时监听并备份所有聊天消息（用户消息 + 机器人回复）
@@ -576,7 +609,10 @@ class Main(Star):
         self._page_api = None
 
         # 获取插件数据目录 - 遵循 AstrBot 插件存储规范
-        plugin_name = getattr(self, "name", "astrbot_plugin_history")
+        # 注意：AstrBot 中 self.name 在不同版本可能返回 metadata.yaml 的 name
+        # 或安装目录名（如 astrbot_plugin_chat_backup）。为兼容不同环境，
+        # 这里同时考虑两种可能，并用"优先使用当前名、兼容旧目录"策略。
+        plugin_name = getattr(self, "name", "astrbot_plugin_chat_backup")
         try:
             from astrbot.api.all import StarTools
 
@@ -591,8 +627,31 @@ class Main(Star):
             except ImportError:
                 self.data_dir = Path("data") / "plugin_data" / plugin_name
 
+        # 兼容旧目录：如果旧目录 astrbot_plugin_history 存在且有数据，
+        # 而当前目录不同且无数据，则优先使用旧目录（避免"检测不到旧备份"）。
+        legacy_dir = None
+        try:
+            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+
+            legacy_dir = Path(get_astrbot_data_path()) / "plugin_data" / "astrbot_plugin_history"
+        except Exception:
+            legacy_dir = Path("data") / "plugin_data" / "astrbot_plugin_history"
+
+        if (
+            legacy_dir is not None
+            and legacy_dir != self.data_dir
+            and legacy_dir.exists()
+            and any(legacy_dir.glob("*.jsonl"))
+            and not any(self.data_dir.glob("*.jsonl"))
+        ):
+            logger.info(f"🔀 检测到旧数据目录有备份，切换到: {legacy_dir}")
+            self.data_dir = legacy_dir
+        else:
+            # 反向兼容：如果当前目录没有数据但旧目录有，也切换到旧目录
+            pass
+
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        logger.info(f"📦 聊天记录备份插件 v0.4.3 已加载，数据目录: {self.data_dir}")
+        logger.info(f"📦 聊天记录备份插件 v0.4.4 已加载，数据目录: {self.data_dir}")
 
     async def initialize(self):
         """插件初始化：数据库 + 检索索引 + Agent 工具 + WebUI"""
@@ -694,6 +753,9 @@ class Main(Star):
 
         elif sub_command == "files":
             yield event.plain_result(await self._handle_files())
+
+        elif sub_command == "diag":
+            yield event.plain_result(await self._handle_diag())
 
         elif sub_command == "rebuild":
             yield event.plain_result(await self._handle_rebuild())
@@ -825,6 +887,82 @@ class Main(Star):
         lines.append(f"📍 数据目录：{stats.get('data_dir')}")
         return "\n".join(lines)
 
+    async def _handle_diag(self) -> str:
+        """处理 diag 子命令：在聊天中直接诊断插件各模块运行状态"""
+        lines = ["🔬 插件诊断报告", "----------------"]
+
+        # 1. 引擎状态
+        if self.engine is None:
+            lines.append("❌ 备份引擎: 未初始化")
+        else:
+            lines.append("✅ 备份引擎: 已初始化")
+
+        # 2. 数据目录
+        data_dir = getattr(self, "data_dir", None)
+        if data_dir:
+            exists = data_dir.exists()
+            lines.append(f"📍 数据目录: {'✅ 存在' if exists else '⚠️ 不存在'}")
+            lines.append(f"   📁 {data_dir}")
+            if exists:
+                jsonl_files = list(data_dir.glob("*.jsonl"))
+                backup_files = [f for f in jsonl_files if not (f.name.startswith('collab_') or 'collab' in f.name)]
+                lines.append(f"   📄 备份文件(JSONL): {len(backup_files)} 个")
+                total_msgs = 0
+                for f in backup_files:
+                    try:
+                        with open(f, "r", encoding="utf-8") as fp:
+                            total_msgs += sum(1 for _ in fp)
+                    except Exception:
+                        pass
+                lines.append(f"   💬 备份消息: {total_msgs} 条")
+        else:
+            lines.append("❌ 数据目录: 未设置")
+
+        # 3. SQLite 索引
+        if self.engine is not None:
+            try:
+                stats = await self.engine.stats()
+                lines.append(f"🗄️ SQLite 索引: {stats['total_documents']} 条记录")
+                vector_state = "✅ 已启用" if stats["vector_enabled"] else "⚠️ 未配置（纯 BM25）"
+                lines.append(f"🧠 向量检索: {vector_state}")
+            except Exception as e:
+                lines.append(f"❌ SQLite 索引查询失败: {e}")
+
+        # 4. WebUI 状态
+        if self.web_server is not None:
+            port = self.config.get("webui_port", 8866)
+            pwd = self.config.get("webui_password", "")
+            lines.append(f"🌐 WebUI: 已启动（端口 {port}）")
+            lines.append(f"   🔒 密码保护: {'✅ 已启用' if pwd else '⚠️ 未启用'}")
+        else:
+            lines.append(f"⚠️ WebUI: 未启动（配置 enable_webui={self.config.get('enable_webui', True)}）")
+
+        # 5. 跨插件协作
+        if self.collaboration is not None:
+            try:
+                status = self.collaboration.status()
+                lines.append(f"🤝 LivingMemory: {'✅ 已检测' if status.get('livingmemory_detected') else '❌ 未检测'}")
+                lines.append(f"🤝 Self-Learning: {'✅ 已检测' if status.get('self_learning_detected') else '❌ 未检测'}")
+            except Exception as e:
+                lines.append(f"❌ 协作层状态查询失败: {e}")
+        else:
+            lines.append("⚠️ 跨插件协作层: 未初始化")
+
+        # 6. 配置概览
+        lines.append("")
+        lines.append("⚙️ 配置概览：")
+        lines.append(f"   • 私聊备份: {'开' if self.config.get('enable_private', True) else '关'}")
+        lines.append(f"   • 群聊备份: {'开' if self.config.get('enable_group', True) else '关'}")
+        lines.append(f"   • 保存系统信息: {'开' if self.config.get('save_system_info', True) else '关'}")
+        lines.append(f"   • 备份上限: {self.config.get('max_file_size_mb', 10)} MB/文件")
+
+        lines.append("")
+        lines.append("💡 排查建议：")
+        lines.append("   • 若数据目录存在但消息=0：先和机器人发消息，检查 enable_private/enable_group 开关")
+        lines.append("   • 若数据目录不存在：插件尚未写入任何数据，同样先产生对话")
+        lines.append("   • 若 SQLite 记录=0 但 JSONL 有消息：尝试 /backup rebuild 重建索引")
+        return "\n".join(lines)
+
     async def _handle_rebuild(self) -> str:
         """处理 rebuild 子命令"""
         try:
@@ -920,12 +1058,13 @@ class Main(Star):
 
     def _backup_help(self) -> str:
         return (
-            "📚 聊天记录备份插件 v0.4.3 命令帮助\n"
+            "📚 聊天记录备份插件 v0.4.4 命令帮助\n"
             "----------------\n"
             "🔍 /backup search <关键词> — 混合检索聊天记录（BM25+FAISS）\n"
             "🗑️ /backup delete <id> — 删除指定记录（ID 来自搜索结果）\n"
             "📊 /backup stats — 查看备份位置 / 时间 / 内容统计\n"
             "📂 /backup files — 查看备份文件清单\n"
+            "🔬 /backup diag — 运行插件诊断，排查各模块状态\n"
             "🔄 /backup rebuild — 重建检索索引\n"
             "📦 /backup export [backfill=<url>] [limit=<n>] — 导出/回填对话对\n"
             "🤝 /backup status — 查看跨插件协作状态\n"
@@ -1077,4 +1216,4 @@ class Main(Star):
         """插件卸载时的清理工作"""
         if self.web_server:
             await self.web_server.stop()
-        logger.info("📦 聊天记录备份插件 v0.4.3 已卸载")
+        logger.info("📦 聊天记录备份插件 v0.4.4 已卸载")

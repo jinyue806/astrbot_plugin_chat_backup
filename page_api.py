@@ -23,12 +23,16 @@ class PluginPageApi:
 
     def __init__(self, plugin) -> None:
         self.plugin = plugin
-        # 动态获取插件名，避免硬编码
-        self.plugin_name = getattr(plugin, "name", "astrbot_plugin_history")
-        self.page_api_prefix = f"/{self.plugin_name}/page"
+        # 动态获取插件名，避免硬编码；后续路由用 <plugin_name> 动态匹配
+        self.plugin_name = getattr(plugin, "name", "astrbot_plugin_chat_backup")
+        self.page_api_prefix = "/<plugin_name>/page"
 
     def register_routes(self) -> None:
-        """注册官方插件页面所需的原生 API"""
+        """注册官方插件页面所需的原生 API
+
+        使用动态路径参数 <plugin_name> 替代硬编码插件名，
+        确保 Dashboard bridge 转发时无论用哪个插件名都能匹配。
+        """
         register = self.plugin.context.register_web_api
         register(
             f"{self.page_api_prefix}/stats",
@@ -71,82 +75,148 @@ class PluginPageApi:
     # 统计
     # ------------------------------------------------------------------
     async def get_stats(self):
-        """获取统计信息"""
-        if not self.plugin.engine:
-            return {"status": "error", "message": "引擎未初始化"}
-        try:
-            data_dir = self.plugin.data_dir
-            total = 0
-            private = 0
-            group = 0
-            total_chats = 0
-            total_size_mb = 0.0
-            vector_enabled = False
-            total_documents = 0
+        """获取统计信息
 
-            if data_dir.exists():
-                for f in data_dir.glob("*.jsonl"):
-                    total_chats += 1
-                    total_size_mb += f.stat().st_size / (1024 * 1024)
-                    try:
-                        with open(f, "r", encoding="utf-8") as fp:
-                            count = len(fp.readlines())
-                            total += count
+        容错策略：即使引擎未初始化或 SQLite 不可用，也从 JSONL 文件
+        尽量统计，避免 Dashboard 显示"空壳"。
+        """
+        # 引擎未初始化时，仍尝试从 JSONL 统计（不直接报错）
+        engine = getattr(self.plugin, "engine", None)
+        data_dir = getattr(self.plugin, "data_dir", None)
+
+        total = 0
+        private = 0
+        group = 0
+        total_chats = 0
+        total_size_mb = 0.0
+        total_jsonl_files = 0
+        last_backup_time = None
+        last_backup_message = None
+        data_dir_exists = False
+        total_documents = 0
+        vector_enabled = False
+
+        # 从 JSONL 文件统计
+        if data_dir is not None and data_dir.exists():
+            data_dir_exists = True
+            seen_chat_ids = set()
+            for f in data_dir.glob("*.jsonl"):
+                # 跳过协作导出文件
+                if f.name.startswith("collab_") or "collab" in f.name:
+                    continue
+                total_jsonl_files += 1
+                total_size_mb += f.stat().st_size / (1024 * 1024)
+                # 解析文件名以判断聊天类型
+                parts = f.stem.rsplit("_", 1)
+                chat_type = parts[1] if len(parts) == 2 else "unknown"
+                if chat_type not in ("group", "private"):
+                    chat_type = "unknown"
+                chat_id = parts[0] if len(parts) == 2 else f.stem
+                seen_chat_ids.add(chat_id)
+
+                try:
+                    with open(f, "r", encoding="utf-8") as fp:
+                        count = sum(1 for _ in fp)
+                        total += count
+                        if chat_type == "group":
+                            group += count
+                        elif chat_type == "private":
+                            private += count
+                        else:
+                            # 兼容旧格式：按文件名关键词判断
                             if "_group" in f.name:
                                 group += count
                             else:
                                 private += count
-                    except Exception:
-                        pass
+                except (OSError, UnicodeDecodeError):
+                    logger.error(f"[page_api] 读取 {f.name} 失败，已跳过")
+                    continue
 
-            # 优先使用引擎统计（更精确，含 SQLite 索引）
-            engine_stats = await self.plugin.engine.stats()
-            total_documents = engine_stats.get("total_documents", 0)
-            vector_enabled = engine_stats.get("vector_enabled", False)
-            if total_documents:
-                # SQLite 更权威时覆盖
-                pass
-            total_size_mb = round(total_size_mb, 2)
+                # 记录最近备份时间
+                try:
+                    with open(f, "rb") as fp:
+                        fp.seek(-2, 2)  # 跳到文件末尾前
+                        while fp.read(1) != b"\n":
+                            fp.seek(-2, 1)
+                        last_line = fp.readline().decode("utf-8", errors="ignore").strip()
+                        if last_line:
+                            try:
+                                record = json.loads(last_line)
+                                ts = record.get("timestamp")
+                                if ts and (last_backup_time is None or ts > last_backup_time):
+                                    last_backup_time = ts
+                                    last_backup_message = (record.get("content") or "")[:40]
+                            except json.JSONDecodeError:
+                                pass
+                except Exception:
+                    pass
 
-            collab = getattr(self.plugin, "collaboration", None)
-            collab_status = collab.status() if collab else {}
+            total_chats = len(seen_chat_ids)
 
-            return {
-                "status": "ok",
-                "data": {
-                    "total": total,
-                    "total_documents": total_documents,
-                    "private_count": private,
-                    "group_count": group,
-                    "total_chats": total_chats,
-                    "total_size_mb": total_size_mb,
-                    "total_jsonl_files": engine_stats.get("total_jsonl_files", 0),
-                    "last_backup_time": engine_stats.get("last_backup_time"),
-                    "last_backup_message": engine_stats.get("last_backup_message"),
-                    "data_dir": engine_stats.get("data_dir"),
-                    "data_dir_exists": engine_stats.get("data_dir_exists", False),
-                    "vector_enabled": vector_enabled,
-                    "collab": collab_status,
-                },
-            }
-        except Exception as e:
-            logger.error(f"获取统计失败: {e}\n{traceback.format_exc()}")
-            return {"status": "error", "message": str(e)}
+        # 如果引擎存在，用更精确的 SQLite 统计补充/覆盖
+        if engine is not None:
+            try:
+                engine_stats = await engine.stats()
+                total_documents = engine_stats.get("total_documents", 0)
+                vector_enabled = engine_stats.get("vector_enabled", False)
+                if engine_stats.get("total_jsonl_files"):
+                    total_jsonl_files = engine_stats["total_jsonl_files"]
+                if engine_stats.get("last_backup_time"):
+                    last_backup_time = engine_stats.get("last_backup_time")
+                if engine_stats.get("last_backup_message"):
+                    last_backup_message = engine_stats.get("last_backup_message")
+                if engine_stats.get("total_size_mb") is not None:
+                    total_size_mb = engine_stats.get("total_size_mb", total_size_mb)
+                if engine_stats.get("total_chats"):
+                    total_chats = engine_stats["total_chats"]
+                data_dir_exists = engine_stats.get("data_dir_exists", data_dir_exists)
+                if engine_stats.get("data_dir"):
+                    data_dir = Path(engine_stats["data_dir"])
+            except Exception as e:
+                logger.error(f"[page_api] 引擎统计失败: {e}")
+
+        total_size_mb = round(total_size_mb, 2)
+
+        collab = getattr(self.plugin, "collaboration", None)
+        collab_status = collab.status() if collab else {}
+
+        return {
+            "status": "ok",
+            "data": {
+                "total": total,
+                "total_documents": total_documents,
+                "private_count": private,
+                "group_count": group,
+                "total_chats": total_chats,
+                "total_size_mb": total_size_mb,
+                "total_jsonl_files": total_jsonl_files,
+                "last_backup_time": last_backup_time,
+                "last_backup_message": last_backup_message,
+                "data_dir": str(data_dir) if data_dir else None,
+                "data_dir_exists": data_dir_exists,
+                "vector_enabled": vector_enabled,
+                "collab": collab_status,
+            },
+        }
 
     # ------------------------------------------------------------------
     # 会话列表
     # ------------------------------------------------------------------
     async def list_chats(self):
-        """获取聊天会话列表"""
-        if not self.plugin.engine:
-            return {"status": "error", "message": "引擎未初始化"}
-        try:
-            data_dir = self.plugin.data_dir
-            chats = []
-            filter_type = self._query_param("type", "all")
+        """获取聊天会话列表
 
-            if data_dir.exists():
+        容错策略：即使引擎未初始化，也从 JSONL 文件读取会话列表。
+        """
+        data_dir = getattr(self.plugin, "data_dir", None)
+        chats = []
+        filter_type = self._query_param("type", "all")
+
+        try:
+            if data_dir is not None and data_dir.exists():
                 for f in sorted(data_dir.glob("*.jsonl")):
+                    # 跳过协作导出文件
+                    if f.name.startswith("collab_") or "collab" in f.name:
+                        continue
                     parts = f.stem.rsplit("_", 1)
                     if len(parts) == 2:
                         chat_id, chat_type = parts
@@ -165,8 +235,9 @@ class PluginPageApi:
                             msg_count = len(lines)
                             if lines:
                                 last_msg = json.loads(lines[-1])
-                    except Exception:
-                        pass
+                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                        logger.error(f"[page_api] 读取 {f.name} 失败，已跳过")
+                        continue
 
                     chats.append(
                         {
@@ -194,15 +265,19 @@ class PluginPageApi:
     # 单个会话消息
     # ------------------------------------------------------------------
     async def get_chat(self):
-        """获取单个会话的消息（分页）"""
-        if not self.plugin.engine:
-            return {"status": "error", "message": "引擎未初始化"}
+        """获取单个会话的消息（分页）
+
+        直接从 JSONL 文件读取，不依赖引擎是否初始化。
+        """
         try:
             filename = self._query_param("filename", "")
             if not filename:
                 return {"status": "error", "message": "缺少 filename 参数"}
 
-            file_path = self.plugin.data_dir / filename
+            data_dir = getattr(self.plugin, "data_dir", None)
+            if data_dir is None:
+                return {"status": "error", "message": "数据目录未初始化"}
+            file_path = data_dir / filename
             if not file_path.exists():
                 return {"status": "error", "message": "会话不存在"}
 
@@ -242,10 +317,11 @@ class PluginPageApi:
     # 搜索
     # ------------------------------------------------------------------
     async def search(self):
-        """搜索聊天记录"""
-        if not self.plugin.engine:
-            return {"status": "error", "message": "引擎未初始化"}
+        """搜索聊天记录
 
+        容错策略：引擎可用时走混合检索；引擎不可用但 JSONL 有数据时
+        降级为简单关键词过滤，避免搜索完全不可用。
+        """
         try:
             query = self._query_param("q", "").strip()
             if not query:
@@ -254,23 +330,73 @@ class PluginPageApi:
             top_k = self._query_param("k", 20, cast=int)
             top_k = max(1, min(top_k, 50))
 
-            results = await self.plugin.engine.search(query=query, k=top_k)
+            engine = getattr(self.plugin, "engine", None)
+            if engine is not None:
+                try:
+                    results = await engine.search(query=query, k=top_k)
+                except Exception as e:
+                    logger.error(f"引擎搜索失败，降级为 JSONL 关键词过滤: {e}")
+                    results = None
+            else:
+                results = None
 
             items = []
-            for r in results:
-                meta = r.metadata if isinstance(r.metadata, dict) else {}
-                items.append(
-                    {
-                        "id": r.doc_id,
-                        "content": r.content,
-                        "timestamp": meta.get("timestamp", 0),
-                        "chat_id": meta.get("chat_id", ""),
-                        "role": meta.get("role", ""),
-                        "sender_name": meta.get("sender_name", ""),
-                        "is_group": bool(meta.get("is_group", False)),
-                        "score": round(r.final_score, 4),
-                    }
-                )
+            if results:
+                for r in results:
+                    meta = r.metadata if isinstance(r.metadata, dict) else {}
+                    items.append(
+                        {
+                            "id": r.doc_id,
+                            "content": r.content,
+                            "timestamp": meta.get("timestamp", 0),
+                            "chat_id": meta.get("chat_id", ""),
+                            "role": meta.get("role", ""),
+                            "sender_name": meta.get("sender_name", ""),
+                            "is_group": bool(meta.get("is_group", False)),
+                            "score": round(r.final_score, 4),
+                        }
+                    )
+            else:
+                # 降级：JSONL 关键词过滤
+                data_dir = getattr(self.plugin, "data_dir", None)
+                if data_dir is not None and data_dir.exists():
+                    query_lower = query.lower()
+                    for f in sorted(data_dir.glob("*.jsonl")):
+                        if f.name.startswith("collab_") or "collab" in f.name:
+                            continue
+                        try:
+                            with open(f, "r", encoding="utf-8") as fp:
+                                for line in fp:
+                                    line = line.strip()
+                                    if not line:
+                                        continue
+                                    try:
+                                        rec = json.loads(line)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    content = rec.get("content", "") or ""
+                                    if query_lower in content.lower():
+                                        parts = f.stem.rsplit("_", 1)
+                                        chat_id = parts[0] if len(parts) == 2 else f.stem
+                                        is_group = len(parts) == 2 and parts[1] == "group"
+                                        items.append(
+                                            {
+                                                "id": 0,
+                                                "content": content[:200],
+                                                "timestamp": rec.get("timestamp", ""),
+                                                "chat_id": chat_id,
+                                                "role": rec.get("role", "user"),
+                                                "sender_name": rec.get("sender_name", ""),
+                                                "is_group": is_group,
+                                                "score": 0.5,
+                                            }
+                                        )
+                                        if len(items) >= top_k:
+                                            break
+                                if len(items) >= top_k:
+                                    break
+                        except (OSError, UnicodeDecodeError):
+                            continue
 
             return {"status": "ok", "data": {"items": items, "total": len(items)}}
         except Exception as e:
@@ -349,13 +475,18 @@ class PluginPageApi:
                     "self_check",
                 ]
                 for ep in expected:
-                    route = f"/{self.plugin_name}/page/{ep}"
+                    # 使用与注册时相同的动态路径格式检查
+                    route = f"/<plugin_name>/page/{ep}"
+                    # 也检查旧格式（硬编码插件名）是否已注册
+                    legacy_route = f"/{self.plugin_name}/page/{ep}"
+                    registered_paths = {r[0].lstrip("/") for r in registered}
                     report["routes"].append(
                         {
                             "endpoint": ep,
                             "route": route,
-                            "registered": any(
-                                r[0].lstrip("/") == route.lstrip("/") for r in registered
+                            "registered": (
+                                route.lstrip("/") in registered_paths
+                                or legacy_route.lstrip("/") in registered_paths
                             ),
                         }
                     )
