@@ -17,45 +17,45 @@ from typing import Any
 
 logger = logging.getLogger("astrbot")
 
-PLUGIN_NAME = "astrbot_plugin_history"
-PAGE_API_PREFIX = f"/{PLUGIN_NAME}/page"
-
 
 class PluginPageApi:
     """聊天记录备份官方插件页面 API"""
 
     def __init__(self, plugin) -> None:
         self.plugin = plugin
+        # 动态获取插件名，避免硬编码
+        self.plugin_name = getattr(plugin, "name", "astrbot_plugin_history")
+        self.page_api_prefix = f"/{self.plugin_name}/page"
 
     def register_routes(self) -> None:
         """注册官方插件页面所需的原生 API"""
         register = self.plugin.context.register_web_api
         register(
-            f"{PAGE_API_PREFIX}/stats",
+            f"{self.page_api_prefix}/stats",
             self.get_stats,
             ["GET"],
             "History plugin page stats",
         )
         register(
-            f"{PAGE_API_PREFIX}/chats",
+            f"{self.page_api_prefix}/chats",
             self.list_chats,
             ["GET"],
             "History plugin page chat list",
         )
         register(
-            f"{PAGE_API_PREFIX}/chat",
+            f"{self.page_api_prefix}/chat",
             self.get_chat,
             ["GET"],
             "History plugin page chat messages",
         )
         register(
-            f"{PAGE_API_PREFIX}/search",
+            f"{self.page_api_prefix}/search",
             self.search,
             ["GET"],
             "History plugin page search",
         )
         register(
-            f"{PAGE_API_PREFIX}/collab",
+            f"{self.page_api_prefix}/collab",
             self.collab_status,
             ["GET"],
             "History plugin page collab status",
