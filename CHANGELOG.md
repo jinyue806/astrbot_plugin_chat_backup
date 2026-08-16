@@ -2,6 +2,16 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格维护变更记录。
 
+## [v0.4.6] - 2026-08-17
+
+> Dashboard 图标兼容性优化 + 文档同步更新。
+
+### Fixed
+- **Dashboard 侧边栏/顶部图标由 emoji 改为内联 SVG**：在部分系统字体或 AstrBot Dashboard iframe 环境下，纯 emoji（📊💬🔍🤝📚🌓⟳）可能无法渲染成彩色图形（显示为空白/方块）。改用内联 SVG 图标后，无论何种环境都能稳定显示，且随主题/激活态变色。
+
+### Docs
+- 修正 `docs/ARCHITECTURE.md`、`docs/ASTRBOT_DEV_REFERENCE.md`、`docs/DASHBOARD_AUTH.md` 中残留的旧插件名 `astrbot_plugin_history` → `astrbot_plugin_chat_backup`，与插件实际名称保持一致，避免误导。
+
 ## [v0.4.5] - 2026-08-17
 
 > 独立 WebUI (8866) 健壮性与插件日志可观测性打磨。

@@ -1,13 +1,13 @@
 # Dashboard 内嵌页面 API 认证排查指南
 
-> 适用：`astrbot_plugin_history` 的 AstrBot Dashboard 内嵌插件页面（`pages/dashboard/index.html`）
+> 适用：`astrbot_plugin_chat_backup` 的 AstrBot Dashboard 内嵌插件页面（`pages/dashboard/index.html`）
 
 ## 问题现象
 
 在 Dashboard 中打开「聊天记录备份」插件页面时，统计 / 搜索等接口报：
 
 ```
-GET /api/v1/plugins/extensions/astrbot_plugin_history/page/stats
+GET /api/v1/plugins/extensions/astrbot_plugin_chat_backup/page/stats
 → {"status":"error","message":"Missing API key"}
 
 使用 API key 后 → {"status":"error","message":"Invalid API key"}
@@ -52,13 +52,13 @@ export ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH=1
 ```bash
 # Authorization header（ApiKey 前缀）
 curl -H "Authorization: ApiKey <YOUR_API_KEY>" \
-  "http://<host>:<port>/api/v1/plugins/extensions/astrbot_plugin_history/page/stats"
+  "http://<host>:<port>/api/v1/plugins/extensions/astrbot_plugin_chat_backup/page/stats"
 
 # 或 X-API-Key header
 curl -H "X-API-Key: <YOUR_API_KEY>" "..."
 
 # 或 query 参数
-curl "http://<host>:<port>/api/v1/plugins/extensions/astrbot_plugin_history/page/stats?api_key=<YOUR_API_KEY>"
+curl "http://<host>:<port>/api/v1/plugins/extensions/astrbot_plugin_chat_backup/page/stats?api_key=<YOUR_API_KEY>"
 ```
 
 ## 如何确认插件侧一切正常

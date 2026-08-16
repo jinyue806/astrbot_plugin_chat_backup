@@ -86,6 +86,7 @@
         }
         .nav-item:hover { background: var(--surface-muted); color: var(--text); }
         .nav-item.active { background: color-mix(in srgb, var(--primary), transparent 88%); color: var(--primary); }
+        .nav-item svg { width: 17px; height: 17px; flex: none; color: currentColor; }
         .sidebar-footer { margin-top: auto; padding: 10px 6px; border-top: 1px solid var(--border); }
         .status-pill {
             display: inline-flex; align-items: center; gap: 6px;
@@ -107,6 +108,7 @@
             color: var(--muted); cursor: pointer; font-size: 16px; transition: .2s;
         }
         .icon-button:hover { color: var(--primary); border-color: var(--primary); }
+        .icon-button svg { width: 17px; height: 17px; color: currentColor; }
 
         /* ===== Stat Cards ===== */
         .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 22px; }
@@ -245,17 +247,31 @@
         <!-- Sidebar -->
         <aside class="sidebar">
             <div class="brand-block">
-                <span class="brand-mark">📚</span>
+                <span class="brand-mark">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                </span>
                 <div>
                     <div class="brand-title">聊天记录备份</div>
                     <div class="brand-sub">History Backup</div>
                 </div>
             </div>
             <nav class="nav-list">
-                <button class="nav-item active" data-view="overview"><span>📊</span> 概览</button>
-                <button class="nav-item" data-view="chats"><span>💬</span> 会话</button>
-                <button class="nav-item" data-view="search"><span>🔍</span> 搜索</button>
-                <button class="nav-item" data-view="collab"><span>🤝</span> 协作</button>
+                <button class="nav-item active" data-view="overview">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                    概览
+                </button>
+                <button class="nav-item" data-view="chats">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                    会话
+                </button>
+                <button class="nav-item" data-view="search">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    搜索
+                </button>
+                <button class="nav-item" data-view="collab">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    协作
+                </button>
             </nav>
             <div class="sidebar-footer">
                 <span class="status-pill" id="engine-status"><span class="dot"></span> 加载中</span>
@@ -271,8 +287,8 @@
                     <h2 id="page-title">概览</h2>
                 </div>
                 <div class="top-actions">
-                    <button class="icon-button" id="theme-toggle" title="切换主题">🌓</button>
-                    <button class="icon-button" id="refresh-button" title="刷新">⟳</button>
+                    <button class="icon-button" id="theme-toggle" title="切换主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg></button>
+                    <button class="icon-button" id="refresh-button" title="刷新"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button>
                 </div>
             </header>
 

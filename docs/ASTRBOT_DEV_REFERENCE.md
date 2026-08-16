@@ -19,7 +19,7 @@
 ### 1.1 插件结构
 
 ```text
-astrbot_plugin_history/
+astrbot_plugin_chat_backup/
 ├─ main.py              # 插件主文件（必须）
 ├─ metadata.yaml        # 插件元数据
 ├─ requirements.txt     # 依赖声明
@@ -33,12 +33,12 @@ astrbot_plugin_history/
 ### 1.2 metadata.yaml
 
 ```yaml
-name: astrbot_plugin_history
+name: astrbot_plugin_chat_backup
 display_name: 聊天记录备份
 desc: 插件描述
 version: v0.4.0
 author: OmniTopia
-repo: https://github.com/Omnitopia/astrbot_plugin_history
+repo: https://github.com/Omnitopia/astrbot_plugin_chat_backup
 ```
 
 ### 1.3 插件初始化
@@ -71,7 +71,7 @@ class MyPlugin(Star):
 `pages/` 下的每个一级子目录是一个独立 Page。AstrBot 只扫描 `pages/<page_name>/index.html`。
 
 ```text
-astrbot_plugin_history/
+astrbot_plugin_chat_backup/
 └─ pages/
    └─ dashboard/
       └─ index.html
@@ -222,7 +222,7 @@ const context = await bridge.ready();
 `ready()` 返回的 context 通常包含：
 ```json
 {
-    "pluginName": "astrbot_plugin_history",
+    "pluginName": "astrbot_plugin_chat_backup",
     "displayName": "聊天记录备份",
     "pageName": "dashboard",
     "pageTitle": "Dashboard",
