@@ -191,11 +191,37 @@ AstrBot Dashboard（保持会话），或本地开发时设置 `ASTRBOT_DASHBOAR
 详见 [`docs/DASHBOARD_AUTH.md`](docs/DASHBOARD_AUTH.md)。
 
 ### 📚 开发文档参考
-本仓库 [`docs/astrbot/`](docs/astrbot/README.md) 收录了 AstrBot 官方开发文档镜像，
-覆盖插件 Pages、Web API、存储、配置、发布等，供插件二次开发参考。
 
-另有 [`docs/ASTRBOT_DEV_REFERENCE.md`](docs/ASTRBOT_DEV_REFERENCE.md) 作为精简快速参考，
-涵盖插件基础、Pages 开发、Web API、认证机制、Bridge API 与常见问题排查。
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — **项目结构与模块职责**（推荐先读），
+  说明各文件/目录作用、两条 Web 界面、数据流与文档分类，拉取仓库后不混淆。
+- [`docs/DASHBOARD_AUTH.md`](docs/DASHBOARD_AUTH.md) — Dashboard 内嵌页 API 认证排查指南。
+- [`docs/ASTRBOT_DEV_REFERENCE.md`](docs/ASTRBOT_DEV_REFERENCE.md) — AstrBot 插件二次开发精简快速参考
+  （插件基础、Pages 开发、Web API、认证机制、Bridge API 与常见问题排查）。
+- [`docs/astrbot/`](docs/astrbot/README.md) — AstrBot 官方开发文档镜像（只读外部参考），
+  覆盖插件 Pages、Web API、存储、配置、发布等。
+- [`docs/archive/`](docs/archive/) — 历史 / 一次性任务文档归档。
+
+### 🗂 项目结构
+
+```
+astrbot_plugin_history/
+├── main.py                    # 插件主文件：备份引擎 BackupEngine + Star 消息监听
+├── metadata.yaml              # 插件元数据
+├── _conf_schema.json          # 配置项定义
+├── requirements.txt           # 依赖声明
+├── .cnb.yml                   # CNB 流水线（知识库同步）
+├── retrieval/                 # 检索系统：BM25 + FAISS + RRF 融合
+├── tools/                     # Agent 检索工具 SearchChatBackupTool
+├── collaboration.py           # 跨插件协作（LivingMemory / Self-Learning）
+├── web_server.py              # 独立 WebUI 服务（端口 8866）
+├── static/index.html          # 独立 WebUI 前端
+├── page_api.py                # Dashboard 内嵌页 API
+├── pages/dashboard/index.html # Dashboard 内嵌页前端
+└── docs/                      # 项目文档 + 外部参考（见上）
+```
+
+> ⚠️ `main.py` 必须位于插件根目录才能被 AstrBot 加载，且包内采用相对导入，
+> **请勿移动/重命名根目录源码**。各模块职责详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
 ## 🦊 关于
 
