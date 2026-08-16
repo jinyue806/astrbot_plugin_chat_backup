@@ -41,7 +41,7 @@
     },
     "webui_password": {
         "description": "WebUI 访问密码，为空则不启用验证",
-        "type": "str",
+        "type": "string",
         "default": ""
     },
     "search_top_k": {

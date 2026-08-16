@@ -451,10 +451,10 @@
 
         async function apiGet(path, params) {
             const qp = Object.entries(params || {}).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-            const data = await bridgeApi("GET", path + (qp ? "?" + qp : ""));
-            const payload = data && data.status ? data : { status: "ok", data: data };
-            if (payload.status !== "ok") throw new Error(payload.message || "请求失败");
-            return payload.data;
+            // bridge 对 {"status":"ok","data":value} 会解包为 value，对纯业务 JSON 返回完整对象；
+            // 对 {"status":"error",...} 或 HTTP 失败会 reject，由调用方 try/catch 处理。
+            // 因此这里直接返回 bridge 结果即为最终业务数据，无需再按 status 二次拆包。
+            return await bridgeApi("GET", path + (qp ? "?" + qp : ""));
         }
 
         // ===== 认证/诊断错误友好提示 =====

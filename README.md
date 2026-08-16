@@ -214,6 +214,16 @@ A: 先在「概览」页运行底部的「🔬 数据与连接自检」，它会
 
 > 数据目录通常位于 `{astrbot_data}/plugin_data/astrbot_plugin_history/`，可查看自检面板显示的具体路径。
 
+### Q: 插件加载报「不受支持的配置类型 str」/ 配置不生效？
+A: `_conf_schema.json` 中 `webui_password` 曾误用 `"type": "str"`（AstrBot 不支持该类型，应为 `string`），
+已修正。若你仍加载旧版本，请更新插件；若自定义过配置，删除 `data/config/astrbot_plugin_history_config.json`
+后重载插件即可按新 Schema 重新生成。
+
+### Q: 为什么之前 Dashboard 自检面板一直是「-」/ 空壳子？
+A: 除了鉴权问题外，还有一处接口规范坑：`self_check` 返回的内层数据里带了 `status` 字段，
+与 Dashboard bridge 的 `{"status":"ok","data":...}` 解包规则冲突，导致前端取到 `undefined`。
+已在 v0.4.3 修复（去掉内层 `status`，并让前端直接消费 bridge 解包后的业务数据）。
+
 ### 📚 开发文档参考
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — **项目结构与模块职责**（推荐先读），
