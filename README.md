@@ -54,6 +54,11 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_history
 1. **独立 WebUI**（默认端口 8866）—— `http://localhost:8866`
 2. **AstrBot Dashboard 内嵌页** —— 在 AstrBot Dashboard 中打开「聊天记录备份」插件页面
 
+> ⚠️ **Dashboard 内嵌页 API 认证**：插件页面调用 `/api/v1/plugins/extensions/...`
+> 受 AstrBot Dashboard 认证保护。若报 `Missing API key` / `Invalid API key`，请先登录
+> AstrBot Dashboard，或本地开发时设置 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH=1`。
+> 详见 [`docs/DASHBOARD_AUTH.md`](docs/DASHBOARD_AUTH.md)。
+
 ### 独立 WebUI（端口 8866）
 
 **本地部署**
@@ -179,6 +184,15 @@ A: 需要在启动容器时添加端口映射 `-p 8866:8866`，详见上方「We
 
 ### Q: 云服务器部署，担心 WebUI 被陌生人访问？
 A: 在插件配置中设置 `webui_password`，开启后访问 WebUI 需要输入密码。本地和 Docker 部署不需要设置。
+
+### Q: Dashboard 内嵌插件页面报 `Missing API key` / `Invalid API key`？
+A: 这是 AstrBot Dashboard 对插件扩展接口的认证拦截，**不是插件 bug**。请先登录
+AstrBot Dashboard（保持会话），或本地开发时设置 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH=1`。
+详见 [`docs/DASHBOARD_AUTH.md`](docs/DASHBOARD_AUTH.md)。
+
+### 📚 开发文档参考
+本仓库 [`docs/astrbot/`](docs/astrbot/README.md) 收录了 AstrBot 官方开发文档镜像，
+覆盖插件 Pages、Web API、存储、配置、发布等，供插件二次开发参考。
 
 ## 🦊 关于
 
