@@ -1,5 +1,5 @@
 """
-AstrBot Plugin: 聊天记录备份 v0.4.5
+AstrBot Plugin: 聊天记录备份 v0.4.6
 ====================================
 实时备份聊天记录，支持混合检索（BM25 + FAISS）语义搜索。
 
@@ -588,7 +588,7 @@ class BackupEngine:
 
 
 class Main(Star):
-    """聊天记录备份插件 v0.4.5
+    """聊天记录备份插件 v0.4.6
 
     功能：
     - 实时监听并备份所有聊天消息（用户消息 + 机器人回复）
@@ -651,7 +651,7 @@ class Main(Star):
             pass
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        logger.info(f"📦 聊天记录备份插件 v0.4.5 已加载，数据目录: {self.data_dir}")
+        logger.info(f"📦 聊天记录备份插件 v0.4.6 已加载，数据目录: {self.data_dir}")
 
     async def initialize(self):
         """插件初始化：数据库 + 检索索引 + Agent 工具 + WebUI"""
@@ -1061,7 +1061,7 @@ class Main(Star):
 
     def _backup_help(self) -> str:
         return (
-            "📚 聊天记录备份插件 v0.4.5 命令帮助\n"
+            "📚 聊天记录备份插件 v0.4.6 命令帮助\n"
             "----------------\n"
             "🔍 /backup search <关键词> — 混合检索聊天记录（BM25+FAISS）\n"
             "🗑️ /backup delete <id> — 删除指定记录（ID 来自搜索结果）\n"
@@ -1219,4 +1219,4 @@ class Main(Star):
         """插件卸载时的清理工作"""
         if self.web_server:
             await self.web_server.stop()
-        logger.info("📦 聊天记录备份插件 v0.4.5 已卸载")
+        logger.info("📦 聊天记录备份插件 v0.4.6 已卸载")
