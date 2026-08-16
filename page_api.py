@@ -282,9 +282,11 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     async def self_check(self):
         """返回插件运行状态、引擎健康度与路由注册自检，便于排查 Dashboard 页面异常。"""
+        # 注意：不要在 report 内再放一个 "status" 键。
+        # Dashboard bridge 会对 {"status":"ok","data":value} 自动解包成 value，
+        # 若 report 内部还带 status，前端用 data.status 判断会误判并取到 undefined。
         report = {
             "plugin_name": self.plugin_name,
-            "status": "ok",
             "engine": {"initialized": False, "reason": None},
             "data_dir": {"exists": False, "path": None},
             "routes": [],

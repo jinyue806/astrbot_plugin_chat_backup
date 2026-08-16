@@ -1,5 +1,6 @@
 name: astrbot_plugin_history
 display_name: 聊天记录备份
+short_desc: 全量保真的聊天记录备份中枢，支持混合检索与跨插件协作。
 desc: 实时备份聊天记录，支持混合检索（BM25+FAISS）语义搜索，并兼容 LivingMemory 长期记忆与 Self-Learning 自主学习。
 help: |
   📦 功能说明：
@@ -34,6 +35,41 @@ help: |
   
   📁 数据位置：
   {astrbot_data}/plugin_data/astrbot_plugin_history/
-version: v0.4.2
+version: v0.4.4
 author: OmniTopia
 repo: https://github.com/Omnitopia/astrbot_plugin_history
+license: MIT
+astrbot_version: ">=4.11.0"
+support_platforms:
+  - aiocqhttp
+  - qq_official
+  - qq_official_webhook
+  - telegram
+  - discord
+  - lark
+  - kook
+tags:
+  - 聊天记录
+  - 备份
+  - 记忆
+  - 检索
+  - 语义搜索
+  - 混合检索
+  - backup
+  - memory
+  - rag
+features:
+  - 实时备份所有聊天记录（私聊 + 群聊）
+  - 按 QQ 号/群号分类保存为 JSONL 文件
+  - SQLite 索引 + 混合检索（BM25 全文检索 + FAISS 向量检索，RRF 融合）
+  - /backup 命令：search / delete / stats / files / rebuild / export / status
+  - 内置 WebUI 可视化浏览与语义检索（独立端口 + AstrBot Dashboard 内嵌页）
+  - 跨插件协作：自动检测 LivingMemory / Self-Learning，提供历史回填
+keywords:
+  - 聊天记录备份
+  - 语义搜索
+  - 长期记忆
+  - 跨插件协作
+  - chat backup
+  - semantic search
+  - hybrid retrieval
