@@ -1,5 +1,5 @@
 """
-AstrBot Plugin: 聊天记录备份 v0.3.0
+AstrBot Plugin: 聊天记录备份 v0.4.2
 ====================================
 实时备份聊天记录，支持混合检索（BM25 + FAISS）语义搜索。
 
@@ -321,13 +321,19 @@ class BackupEngine:
         return await self.hybrid_retriever.search(query, k, chat_id, role)
 
     async def stats(self) -> dict:
-        """获取统计信息"""
+        """获取统计信息（含数据目录、最近备份时间与备份文件清单）"""
         stats = {
             "total_documents": 0,
             "total_chats": 0,
             "total_jsonl_messages": 0,
+            "total_jsonl_files": 0,
             "total_size_mb": 0.0,
             "vector_enabled": self.vector_retriever.available,
+            "data_dir": str(self.data_dir),
+            "data_dir_exists": self.data_dir.exists(),
+            "last_backup_time": None,
+            "last_backup_message": None,
+            "files": [],
         }
 
         try:
@@ -353,13 +359,57 @@ class BackupEngine:
 
         # 统计 JSONL
         if self.data_dir.exists():
-            for f in self.data_dir.glob("*.jsonl"):
-                stats["total_size_mb"] += f.stat().st_size / (1024 * 1024)
+            for f in sorted(self.data_dir.glob("*.jsonl")):
+                fname = f.name
+                if fname.startswith("collab_"):
+                    continue
+                stats["total_jsonl_files"] += 1
+                size_mb = f.stat().st_size / (1024 * 1024)
+                stats["total_size_mb"] += size_mb
+
+                msg_count = 0
+                last_ts = None
+                last_content = None
                 try:
                     with open(f, "r", encoding="utf-8") as fp:
-                        stats["total_jsonl_messages"] += len(fp.readlines())
+                        for line in fp:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            msg_count += 1
+                            try:
+                                record = json.loads(line)
+                                if record.get("timestamp"):
+                                    last_ts = record.get("timestamp")
+                                    last_content = (record.get("content") or "")[:40]
+                            except (json.JSONDecodeError, TypeError):
+                                pass
                 except Exception:
                     pass
+
+                stats["total_jsonl_messages"] += msg_count
+
+                # 解析聊天 ID / 类型
+                parts = f.stem.rsplit("_", 1)
+                chat_id = parts[0] if len(parts) == 2 else f.stem
+                msg_type = parts[1] if len(parts) == 2 else "unknown"
+
+                stats["files"].append(
+                    {
+                        "filename": fname,
+                        "chat_id": chat_id,
+                        "type": msg_type,
+                        "size_kb": round(size_mb * 1024, 1),
+                        "message_count": msg_count,
+                        "last_time": last_ts,
+                        "last_message": last_content,
+                    }
+                )
+
+                # 记录全局最近备份时间
+                if last_ts and (stats["last_backup_time"] is None or last_ts > stats["last_backup_time"]):
+                    stats["last_backup_time"] = last_ts
+                    stats["last_backup_message"] = last_content
 
         stats["total_size_mb"] = round(stats["total_size_mb"], 2)
         return stats
@@ -505,7 +555,7 @@ class BackupEngine:
 
 
 class Main(Star):
-    """聊天记录备份插件 v0.3.0
+    """聊天记录备份插件 v0.4.2
 
     功能：
     - 实时监听并备份所有聊天消息（用户消息 + 机器人回复）
@@ -542,7 +592,7 @@ class Main(Star):
                 self.data_dir = Path("data") / "plugin_data" / plugin_name
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        logger.info(f"📦 聊天记录备份插件 v0.3.0 已加载，数据目录: {self.data_dir}")
+        logger.info(f"📦 聊天记录备份插件 v0.4.2 已加载，数据目录: {self.data_dir}")
 
     async def initialize(self):
         """插件初始化：数据库 + 检索索引 + Agent 工具 + WebUI"""
@@ -642,6 +692,9 @@ class Main(Star):
         elif sub_command == "stats":
             yield event.plain_result(await self._handle_stats())
 
+        elif sub_command == "files":
+            yield event.plain_result(await self._handle_files())
+
         elif sub_command == "rebuild":
             yield event.plain_result(await self._handle_rebuild())
 
@@ -710,7 +763,7 @@ class Main(Star):
             yield event.plain_result(f"⚠️ 记录 #{doc_id} 不存在或删除失败，可尝试 /backup rebuild 重建索引。")
 
     async def _handle_stats(self) -> str:
-        """处理 stats 子命令"""
+        """处理 stats 子命令：透明展示备份位置 / 时间 / 内容"""
         try:
             stats = await self.engine.stats()
         except Exception as e:
@@ -718,15 +771,59 @@ class Main(Star):
             return f"❌ 统计失败: {e}"
 
         vector_state = "✅ 已启用" if stats["vector_enabled"] else "⚠️ 未配置（纯 BM25）"
-        return (
-            "📊 聊天记录备份统计\n"
-            "----------------\n"
-            f"📄 SQLite 索引记录: {stats['total_documents']}\n"
-            f"💬 会话数: {stats['total_chats']}\n"
-            f"📁 JSONL 消息数: {stats['total_jsonl_messages']}\n"
-            f"💾 总占用: {stats['total_size_mb']} MB\n"
-            f"🧠 向量检索: {vector_state}"
-        )
+        lines = [
+            "📊 聊天记录备份统计",
+            "----------------",
+            "📍 备份位置：",
+        ]
+        if stats.get("data_dir_exists"):
+            lines.append(f"   📁 {stats.get('data_dir')}")
+        else:
+            lines.append(f"   ⚠️ {stats.get('data_dir')}（目录不存在，尚未写入任何备份）")
+
+        lines.append(f"🕐 最近备份时间：{stats.get('last_backup_time') or '暂无备份'}")
+        if stats.get("last_backup_message"):
+            lines.append(f"   💬 最近消息：{stats.get('last_backup_message')}")
+
+        lines.append("")
+        lines.append("📄 已备份内容：")
+        lines.append(f"   • SQLite 索引记录: {stats['total_documents']} 条")
+        lines.append(f"   • JSONL 消息: {stats['total_jsonl_messages']} 条")
+        lines.append(f"   • 备份文件: {stats.get('total_jsonl_files', 0)} 个")
+        lines.append(f"   • 会话数: {stats['total_chats']} 个")
+        lines.append(f"   • 总占用: {stats['total_size_mb']} MB")
+        lines.append(f"   • 向量检索: {vector_state}")
+        lines.append("")
+        lines.append("💡 想查看每个备份文件详情？用 /backup files")
+        return "\n".join(lines)
+
+    async def _handle_files(self) -> str:
+        """处理 files 子命令：列出备份文件清单"""
+        try:
+            stats = await self.engine.stats()
+        except Exception as e:
+            logger.error(f"获取备份文件失败: {e}", exc_info=True)
+            return f"❌ 获取备份文件失败: {e}"
+
+        files = stats.get("files", [])
+        if not files:
+            return (
+                "📂 暂无备份文件\n"
+                "----------------\n"
+                "插件会在收到消息时自动备份，请先和机器人对话试试。\n"
+                f"数据目录：{stats.get('data_dir')}"
+            )
+
+        lines = ["📂 备份文件清单", "----------------"]
+        for f in files:
+            ftype = "👥 群聊" if f["type"] == "group" else ("👤 私聊" if f["type"] == "private" else "❓ 未知")
+            lines.append(f"• {f['filename']} ({ftype})")
+            lines.append(f"   💬 {f['message_count']} 条 | {f['size_kb']} KB | 更新于 {f['last_time'] or '未知'}")
+            if f.get("last_message"):
+                lines.append(f"   📝 最近: {f['last_message']}")
+            lines.append("")
+        lines.append(f"📍 数据目录：{stats.get('data_dir')}")
+        return "\n".join(lines)
 
     async def _handle_rebuild(self) -> str:
         """处理 rebuild 子命令"""
@@ -823,11 +920,12 @@ class Main(Star):
 
     def _backup_help(self) -> str:
         return (
-            "📚 聊天记录备份插件 v0.3.0 命令帮助\n"
+            "📚 聊天记录备份插件 v0.4.2 命令帮助\n"
             "----------------\n"
             "🔍 /backup search <关键词> — 混合检索聊天记录（BM25+FAISS）\n"
             "🗑️ /backup delete <id> — 删除指定记录（ID 来自搜索结果）\n"
-            "📊 /backup stats — 查看统计信息\n"
+            "📊 /backup stats — 查看备份位置 / 时间 / 内容统计\n"
+            "📂 /backup files — 查看备份文件清单\n"
             "🔄 /backup rebuild — 重建检索索引\n"
             "📦 /backup export [backfill=<url>] [limit=<n>] — 导出/回填对话对\n"
             "🤝 /backup status — 查看跨插件协作状态\n"
@@ -979,4 +1077,4 @@ class Main(Star):
         """插件卸载时的清理工作"""
         if self.web_server:
             await self.web_server.stop()
-        logger.info("📦 聊天记录备份插件 v0.3.0 已卸载")
+        logger.info("📦 聊天记录备份插件 v0.4.2 已卸载")

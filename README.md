@@ -30,12 +30,17 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_history
 ```
 /backup search <关键词>     # 混合检索聊天记录
 /backup delete <id>         # 删除指定记录（ID 来自搜索结果）
-/backup stats               # 查看统计信息
+/backup stats               # 查看备份位置 / 时间 / 内容统计
+/backup files               # 查看备份文件清单
 /backup rebuild             # 重建检索索引
 /backup export              # 导出对话对（供其他插件回填）
 /backup status              # 查看跨插件协作状态
 /backup help                # 显示帮助
 ```
+
+> 💡 **备份到底在哪 / 何时 / 备份了什么？** 直接发 `/backup stats`，会一次性告诉你：
+> ①**备份位置**（数据目录完整路径）；②**最近备份时间**（及最近一条消息预览）；③**已备份内容**（消息数、备份文件数、会话数、占用空间）。
+> 想逐个看每个备份文件（文件名、消息数、大小、最后更新时间），用 `/backup files`。
 
 ### 检索架构
 
@@ -173,6 +178,15 @@ Agent 检索工具 `search_chat_backup` 优先通过 `add_llm_tools` 注册（�
 ### Q: 会影响机器人性能吗？
 A: 几乎不会。插件使用 JSONL 追加写入模式，每条消息只需几毫秒即可保存。
 
+### Q: 备份在哪里 / 什么时候备份 / 备份了什么？
+A: 发 `/backup stats` 一次看全：
+
+- **📍 备份位置**：`{astrbot_data}/plugin_data/astrbot_plugin_history/`（完整路径会显示在输出里）；
+- **🕐 备份时间**：插件**实时**备份——收到每条消息（用户或机器人回复）都会立即追加写入，并显示最近一条备份的时间；
+- **📄 备份内容**：用户消息 + 机器人回复，含时间戳、发送者、所属会话（私聊/群聊），按 QQ 号/群号分别存为 JSONL 文件，并同步写入 SQLite 索引供检索。
+
+想看每个备份文件（文件名、消息数、大小、最后更新时间），用 `/backup files`。
+
 ### Q: 一天大概占用多少空间？
 A: 取决于消息量。一般来说，每天 100 条私聊 + 500 条群聊约占用 1-3 MB。
 
@@ -189,6 +203,16 @@ A: 在插件配置中设置 `webui_password`，开启后访问 WebUI 需要输�
 A: 这是 AstrBot Dashboard 对插件扩展接口的认证拦截，**不是插件 bug**。请先登录
 AstrBot Dashboard（保持会话），或本地开发时设置 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH=1`。
 详见 [`docs/DASHBOARD_AUTH.md`](docs/DASHBOARD_AUTH.md)。
+
+### Q: 页面全是「-」/ 空壳子，检测不到聊天记录？
+A: 先在「概览」页运行底部的「🔬 数据与连接自检」，它会明确告诉你卡在哪一环：
+
+- **页面连接**显示「鉴权失败 / 无法连接」→ 是 Dashboard 认证/Bridge 问题，见上一条 FAQ；
+- **数据目录**存在但**备份文件/消息为 0** → 插件还没收到消息，先和机器人发几条消息试试；
+  若仍为 0，请检查插件配置 `enable_private` / `enable_group` 是否被关闭，以及白名单/黑名单是否误拦截；
+- **数据目录不存在** → 插件尚未写入任何文件，同样先产生对话。
+
+> 数据目录通常位于 `{astrbot_data}/plugin_data/astrbot_plugin_history/`，可查看自检面板显示的具体路径。
 
 ### 📚 开发文档参考
 
