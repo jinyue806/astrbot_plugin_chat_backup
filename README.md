@@ -194,6 +194,9 @@ AstrBot Dashboard（保持会话），或本地开发时设置 `ASTRBOT_DASHBOAR
 本仓库 [`docs/astrbot/`](docs/astrbot/README.md) 收录了 AstrBot 官方开发文档镜像，
 覆盖插件 Pages、Web API、存储、配置、发布等，供插件二次开发参考。
 
+另有 [`docs/ASTRBOT_DEV_REFERENCE.md`](docs/ASTRBOT_DEV_REFERENCE.md) 作为精简快速参考，
+涵盖插件基础、Pages 开发、Web API、认证机制、Bridge API 与常见问题排查。
+
 ## 🦊 关于
 
 由 [OmniTopia](https://github.com/Omnitopia) 开发 - 全一的乌托邦

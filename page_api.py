@@ -368,7 +368,8 @@ class PluginPageApi:
         try:
             return {"status": "ok", "data": collab.status()}
         except Exception as e:
-            return {"status": "error", "message": str(e)}
+            logger.error(f"获取协作状态失败: {e}\n{traceback.format_exc()}")
+            return {"status": "error", "message": f"获取协作状态失败: {e}"}
 
     # ------------------------------------------------------------------
     # 工具
