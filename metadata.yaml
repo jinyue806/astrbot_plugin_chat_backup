@@ -33,6 +33,6 @@ help: |
   
   📁 数据位置：
   {astrbot_data}/plugin_data/astrbot_plugin_history/
-version: v0.4.0
+version: v0.4.1
 author: OmniTopia
 repo: https://github.com/Omnitopia/astrbot_plugin_history

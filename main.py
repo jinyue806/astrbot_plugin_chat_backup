@@ -326,6 +326,7 @@ class BackupEngine:
             "total_documents": 0,
             "total_chats": 0,
             "total_jsonl_messages": 0,
+            "total_jsonl_files": 0,
             "total_size_mb": 0.0,
             "vector_enabled": self.vector_retriever.available,
         }
@@ -354,6 +355,7 @@ class BackupEngine:
         # 统计 JSONL
         if self.data_dir.exists():
             for f in self.data_dir.glob("*.jsonl"):
+                stats["total_jsonl_files"] += 1
                 stats["total_size_mb"] += f.stat().st_size / (1024 * 1024)
                 try:
                     with open(f, "r", encoding="utf-8") as fp:

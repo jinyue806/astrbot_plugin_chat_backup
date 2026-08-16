@@ -190,6 +190,16 @@ A: 这是 AstrBot Dashboard 对插件扩展接口的认证拦截，**不是插�
 AstrBot Dashboard（保持会话），或本地开发时设置 `ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH=1`。
 详见 [`docs/DASHBOARD_AUTH.md`](docs/DASHBOARD_AUTH.md)。
 
+### Q: 页面全是「-」/ 空壳子，检测不到聊天记录？
+A: 先在「概览」页运行底部的「🔬 数据与连接自检」，它会明确告诉你卡在哪一环：
+
+- **页面连接**显示「鉴权失败 / 无法连接」→ 是 Dashboard 认证/Bridge 问题，见上一条 FAQ；
+- **数据目录**存在但**备份文件/消息为 0** → 插件还没收到消息，先和机器人发几条消息试试；
+  若仍为 0，请检查插件配置 `enable_private` / `enable_group` 是否被关闭，以及白名单/黑名单是否误拦截；
+- **数据目录不存在** → 插件尚未写入任何文件，同样先产生对话。
+
+> 数据目录通常位于 `{astrbot_data}/plugin_data/astrbot_plugin_history/`，可查看自检面板显示的具体路径。
+
 ### 📚 开发文档参考
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — **项目结构与模块职责**（推荐先读），

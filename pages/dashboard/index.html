@@ -201,6 +201,19 @@
         /* ===== Collaborations ===== */
         .collab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
         .collab-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-strong); }
+
+        /* ===== Diagnostic panel ===== */
+        .diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+        .diag-item { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-strong); }
+        .diag-item b { display: block; font-size: 13px; }
+        .diag-item small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+        .diag-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
+        .diag-dot.on { background: var(--green); }
+        .diag-dot.off { background: var(--rose); }
+        .diag-dot.warn { background: var(--amber); }
+        .diag-tip { margin-top: 12px; padding: 12px 14px; border-radius: 10px; font-size: 13px; line-height: 1.6; background: color-mix(in srgb, var(--amber), transparent 90%); color: var(--text); }
+        .diag-tip code { background: var(--surface-muted); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+        .diag-tip.success { background: color-mix(in srgb, var(--green), transparent 90%); }
         .collab-card h4 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
         .collab-card .desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
         .dot-badge { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
@@ -295,6 +308,20 @@
                     </div>
                     <div class="chat-list" id="recent-chats"></div>
                 </div>
+
+                <div class="panel" id="diagnostic-panel">
+                    <div class="panel-heading">
+                        <h3>🔬 数据与连接自检</h3>
+                        <button class="btn btn-ghost" id="re-run-diagnostic">重新检测</button>
+                    </div>
+                    <div class="diag-grid" id="diag-grid">
+                        <div class="diag-item"><span class="diag-dot" id="diag-bridge-dot"></span><div><b>页面连接</b><small id="diag-bridge">检测中…</small></div></div>
+                        <div class="diag-item"><span class="diag-dot" id="diag-datadir-dot"></span><div><b>数据目录</b><small id="diag-datadir">检测中…</small></div></div>
+                        <div class="diag-item"><span class="diag-dot" id="diag-files-dot"></span><div><b>备份文件(JSONL)</b><small id="diag-files">检测中…</small></div></div>
+                        <div class="diag-item"><span class="diag-dot" id="diag-msgs-dot"></span><div><b>已备份消息</b><small id="diag-msgs">检测中…</small></div></div>
+                    </div>
+                    <div id="diag-tip" class="diag-tip"></div>
+                </div>
             </section>
 
             <!-- Chats -->
@@ -318,7 +345,7 @@
                         <span class="meta" id="chat-meta" style="font-size:12px;color:var(--muted)"></span>
                     </div>
                     <div class="messages" id="messages">
-                        <div class="empty">👈 从左侧选择一个会话</div>
+                        <div class="empty">👈 从左侧选择一个会话<br><small style="display:inline-block;margin-top:8px">左侧列表为空？请在「概览」运行「数据与连接自检」排查。</small></div>
                     </div>
                 </div>
             </section>
@@ -550,7 +577,10 @@
                 const items = d.items || [];
                 const container = $(containerId);
                 container.innerHTML = "";
-                if (!items.length) { container.innerHTML = '<div class="empty">暂无会话</div>'; return; }
+                if (!items.length) {
+                    container.innerHTML = '<div class="empty">暂无会话<br><small style="display:inline-block;margin-top:8px;line-height:1.7;max-width:320px">先和机器人发几条消息，插件会自动备份并在这里生成会话。<br>若仍无数据，请在「概览」查看「数据与连接自检」。</small></div>';
+                    return;
+                }
                 const shown = recent ? items.slice(0, 6) : items;
                 shown.forEach(c => container.appendChild(renderChatItem(c, currentChat && c.chat_id === currentChat.chat_id)));
             } catch (e) {
@@ -627,6 +657,8 @@
         async function loadCollab() {
             try {
                 const d = await apiGet("page/collab");
+                const collabOk = typeof d === "object";
+                if (!collabOk) throw new Error("协作接口返回异常");
                 $("collab-lm-dot").className = "dot-badge " + (d.livingmemory_detected ? "on" : "off");
                 $("collab-lm-desc").textContent = d.livingmemory_detected
                     ? "已加载。长期记忆提炼委托给 LivingMemory，本插件仅提供全量原始消息。"
@@ -635,15 +667,99 @@
                 $("collab-sl-desc").textContent = d.self_learning_detected
                     ? "已加载。风格/黑话学习委托给 Self-Learning，本插件可为其回填历史对话对。"
                     : "未加载。可安装 astrbot_plugin_self_learning 并启用历史回填。";
-            } catch (e) { /* 忽略 */ }
+            } catch (e) {
+                // 不再静默吞掉错误：让协作页能看出是连接问题而非“未加载”
+                const isAuth = isAuthError(e.message);
+                $("collab-lm-desc").textContent = isAuth ? "接口鉴权失败（需登录 Dashboard）" : ("加载失败: " + (e.message || e));
+                $("collab-sl-desc").textContent = isAuth ? "接口鉴权失败（需登录 Dashboard）" : ("加载失败: " + (e.message || e));
+                $("collab-lm-dot").className = "dot-badge off";
+                $("collab-sl-dot").className = "dot-badge off";
+            }
+        }
+
+        // ===== 数据与连接自检 =====
+        function setDiag(id, ok, text) {
+            const dot = $("diag-" + id + "-dot");
+            if (dot) dot.className = "diag-dot " + (ok === true ? "on" : ok === "warn" ? "warn" : "off");
+            const el = $("diag-" + id);
+            if (el) el.textContent = text;
+        }
+
+        function renderDiagTip(msg, isOk) {
+            const tip = $("diag-tip");
+            if (!tip) return;
+            if (isOk) { tip.className = "diag-tip success"; }
+            else { tip.className = "diag-tip"; }
+            tip.innerHTML = msg;
+        }
+
+        async function runDiagnostic() {
+            // 1. 页面连接 / bridge
+            try {
+                await waitForBridge(4000);
+                setDiag("bridge", true, "已连接");
+            } catch (e) {
+                setDiag("bridge", false, "无法连接: " + (e.message || e));
+                renderDiagTip("无法与插件后端建立连接（Bridge 失败）。请刷新页面；若仍失败，可能是 Dashboard 认证或插件未加载导致。");
+                return;
+            }
+
+            // 2. 拉取自检数据
+            let d = null;
+            try {
+                d = await apiGet("page/self_check");
+            } catch (e) {
+                if (isAuthError(e.message)) {
+                    setDiag("bridge", false, "鉴权失败");
+                    setDiag("datadir", false, "未获取");
+                    setDiag("files", false, "未获取");
+                    setDiag("msgs", false, "未获取");
+                    renderDiagTip("Dashboard 接口拒绝访问：<code>Missing/Invalid API key</code>。<br>1️⃣ 请先登录 AstrBot Dashboard 保持会话；<br>2️⃣ 或为 API 配置含 plugin 权限的 API Key。<br>详见 docs/DASHBOARD_AUTH.md");
+                } else {
+                    setDiag("bridge", false, "自检接口失败");
+                    renderDiagTip("自检接口调用失败：" + escapeHtml(e.message || e));
+                }
+                return;
+            }
+
+            const engine = (d && d.engine) || {};
+            const datadir = (d && d.data_dir) || {};
+            const stats = engine.stats || {};
+
+            // 数据目录
+            if (datadir.path) {
+                setDiag("datadir", datadir.exists ? true : "warn", datadir.path);
+            } else {
+                setDiag("datadir", false, "未知");
+            }
+
+            // 备份文件 & 消息
+            const jsonlCount = stats.total_jsonl_files != null ? stats.total_jsonl_files : "?";
+            const msgCount = stats.total_jsonl_messages != null ? stats.total_jsonl_messages : "?";
+            const docCount = stats.total_documents != null ? stats.total_documents : 0;
+            setDiag("files", Number(jsonlCount) > 0 ? true : "warn", String(jsonlCount));
+            setDiag("msgs", Number(msgCount) > 0 ? true : "warn", String(msgCount));
+
+            // 汇总建议
+            const hasData = Number(msgCount) > 0;
+            if (!engine.initialized) {
+                renderDiagTip("备份引擎未初始化（engine 未就绪）。请重载插件，或查看 AstrBot 后端日志确认 main.py 初始化是否有报错。");
+            } else if (!datadir.exists) {
+                renderDiagTip("数据目录不存在：<code>" + escapeHtml(datadir.path || "") + "</code>。插件尚未写入任何备份文件，请先和机器人对话产生消息。");
+            } else if (!hasData) {
+                renderDiagTip("数据目录存在，但暂时没有任何备份记录。可能原因：<br>1️⃣ 插件刚安装/还没收到消息——先和机器人发几条消息试试；<br>2️⃣ 私聊/群聊备份开关被关闭，请在插件配置里检查 <code>enable_private</code> / <code>enable_group</code>。<br>数据目录：<code>" + escapeHtml(datadir.path || "") + "</code>");
+            } else {
+                renderDiagTip("✅ 已检测到 " + String(msgCount) + " 条备份消息（" + String(jsonlCount) + " 个 JSONL 文件），插件工作正常。", true);
+            }
         }
 
         // ===== Events =====
         $("search-btn").addEventListener("click", doSearch);
         $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
         if ($("chat-type-filter")) $("chat-type-filter").addEventListener("change", () => loadChats("chat-list", false));
+        if ($("re-run-diagnostic")) $("re-run-diagnostic").addEventListener("click", runDiagnostic);
         $("refresh-button").addEventListener("click", () => {
-            loadStats(); loadChats("chat-list", false); loadChats("recent-chats", true); loadCollab(); runSelfCheck();
+            loadStats(); loadChats("chat-list", false); loadChats("recent-chats", true); loadCollab(); runDiagnostic();
             toast("已刷新");
         });
 
@@ -670,7 +786,7 @@
         (async function init() {
             try {
                 await waitForBridge();
-                await Promise.all([loadStats(), loadChats("recent-chats", true), loadCollab(), runSelfCheck()]);
+                await Promise.all([loadStats(), loadChats("recent-chats", true), loadCollab(), runSelfCheck(), runDiagnostic()]);
             } catch (e) {
                 if (isAuthError(e.message)) renderAuthHint();
                 else setEngineStatus(false, e.message);
