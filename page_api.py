@@ -60,6 +60,12 @@ class PluginPageApi:
             ["GET"],
             "History plugin page collab status",
         )
+        register(
+            f"{self.page_api_prefix}/self_check",
+            self.self_check,
+            ["GET"],
+            "History plugin page self diagnostics",
+        )
 
     # ------------------------------------------------------------------
     # 统计
@@ -240,11 +246,7 @@ class PluginPageApi:
             if not query:
                 return {"status": "ok", "data": {"items": [], "total": 0}}
 
-            top_k = 20
-            try:
-                top_k = int(self._query_param("k", "20") or "20")
-            except (TypeError, ValueError):
-                top_k = 20
+            top_k = self._query_param("k", 20, cast=int)
             top_k = max(1, min(top_k, 50))
 
             results = await self.plugin.engine.search(query=query, k=top_k)
@@ -271,6 +273,91 @@ class PluginPageApi:
             return {"status": "error", "message": str(e)}
 
     # ------------------------------------------------------------------
+    # 自检诊断
+    # ------------------------------------------------------------------
+    async def self_check(self):
+        """返回插件运行状态、引擎健康度与路由注册自检，便于排查 Dashboard 页面异常。"""
+        report = {
+            "plugin_name": self.plugin_name,
+            "status": "ok",
+            "engine": {"initialized": False, "reason": None},
+            "data_dir": {"exists": False, "path": None},
+            "routes": [],
+            "collab": {},
+            "bridge_api": True,
+            "timestamp": None,
+        }
+        try:
+            import time
+
+            report["timestamp"] = time.time()
+        except Exception:
+            pass
+
+        # 数据目录
+        try:
+            data_dir = getattr(self.plugin, "data_dir", None)
+            if data_dir is not None:
+                report["data_dir"]["path"] = str(data_dir)
+                report["data_dir"]["exists"] = Path(data_dir).exists()
+        except Exception as e:
+            report["data_dir"]["reason"] = str(e)
+
+        # 引擎
+        try:
+            if getattr(self.plugin, "engine", None) is None:
+                report["engine"]["reason"] = "engine 未初始化"
+            else:
+                report["engine"]["initialized"] = True
+                try:
+                    stats = await self.plugin.engine.stats()
+                    report["engine"]["stats"] = stats
+                except Exception as e:
+                    report["engine"]["stats_error"] = str(e)
+        except Exception as e:
+            report["engine"]["reason"] = str(e)
+
+        # 协作状态
+        try:
+            collab = getattr(self.plugin, "collaboration", None)
+            if collab is not None:
+                report["collab"] = collab.status()
+        except Exception as e:
+            report["collab"]["error"] = str(e)
+
+        # 路由注册自检：确认服务端能匹配本插件注册的所有路由
+        try:
+            registered = getattr(
+                getattr(self.plugin, "context", None),
+                "registered_web_apis",
+                None,
+            )
+            if isinstance(registered, (list, tuple)):
+                expected = [
+                    "stats",
+                    "chats",
+                    "chat",
+                    "search",
+                    "collab",
+                    "self_check",
+                ]
+                for ep in expected:
+                    route = f"/{self.plugin_name}/page/{ep}"
+                    report["routes"].append(
+                        {
+                            "endpoint": ep,
+                            "route": route,
+                            "registered": any(
+                                r[0].lstrip("/") == route.lstrip("/") for r in registered
+                            ),
+                        }
+                    )
+        except Exception as e:
+            report["routes_error"] = str(e)
+
+        return {"status": "ok", "data": report}
+
+    # ------------------------------------------------------------------
     # 协作状态
     # ------------------------------------------------------------------
     async def collab_status(self):
@@ -281,21 +368,34 @@ class PluginPageApi:
         try:
             return {"status": "ok", "data": collab.status()}
         except Exception as e:
-            return {"status": "error", "message": str(e)}
+            logger.error(f"获取协作状态失败: {e}\n{traceback.format_exc()}")
+            return {"status": "error", "message": f"获取协作状态失败: {e}"}
 
     # ------------------------------------------------------------------
     # 工具
     # ------------------------------------------------------------------
-    def _query_param(self, key: str, default: Any = None) -> Any:
-        """从 astrbot.api.web.request 读取查询参数（兼容不同版本）"""
+    def _query_param(
+        self,
+        key: str,
+        default: Any = None,
+        cast: callable | None = None,
+    ) -> Any:
+        """从 astrbot.api.web.request 读取查询参数（兼容不同版本）。
+
+        支持可选的类型转换 cast，转换失败时回退到 default。
+        """
+        val = default
         try:
             from astrbot.api.web import request
 
-            if hasattr(request, "query"):
+            if hasattr(request, "query") and request.query is not None:
                 val = request.query.get(key, default)
-                if val is None and default is not None:
-                    return default
-                return val
         except Exception:
             pass
-        return default
+
+        if cast is not None and val is not None:
+            try:
+                val = cast(val)
+            except (TypeError, ValueError):
+                val = default
+        return val

@@ -430,6 +430,30 @@
             return payload.data;
         }
 
+        // ===== 认证/诊断错误友好提示 =====
+        function isAuthError(msg) {
+            if (!msg) return false;
+            const s = String(msg).toLowerCase();
+            return s.includes("missing api key")
+                || s.includes("invalid api key")
+                || s.includes("invalid token")
+                || s.includes("401")
+                || s.includes("unauthorized")
+                || s.includes("未授权");
+        }
+
+        function renderAuthHint() {
+            // 在 sidebar footer 显示认证排查提示
+            const pill = $("engine-status");
+            pill.style.color = "var(--rose)";
+            pill.innerHTML = `<span class="dot"></span> 认证未通过`;
+            $("engine-summary").innerHTML =
+                `Dashboard API 拒绝访问。请：<br>`
+                + `1️⃣ 先登录 AstrBot Dashboard（保持会话）<br>`
+                + `2️⃣ 或为 API 配置有效 API key（含 plugin 权限）<br>`
+                + `3️⃣ 本地开发可设环境变量 <code>ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH=1` + `</code>`;
+        }
+
         // ===== UI helpers =====
         const $ = (id) => document.getElementById(id);
         function escapeHtml(text) {
@@ -495,7 +519,8 @@
                 const vec = d.vector_enabled ? "向量+BM25" : "纯BM25";
                 setEngineStatus(true, `SQLite ${(d.total_documents ?? 0).toLocaleString()} 条 · ${vec} · ${d.total_size_mb ?? 0} MB`);
             } catch (e) {
-                setEngineStatus(false, e.message);
+                if (isAuthError(e.message)) renderAuthHint();
+                else setEngineStatus(false, e.message);
                 toast("统计加载失败: " + e.message);
             }
         }
@@ -618,17 +643,37 @@
         $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
         if ($("chat-type-filter")) $("chat-type-filter").addEventListener("change", () => loadChats("chat-list", false));
         $("refresh-button").addEventListener("click", () => {
-            loadStats(); loadChats("chat-list", false); loadChats("recent-chats", true); loadCollab();
+            loadStats(); loadChats("chat-list", false); loadChats("recent-chats", true); loadCollab(); runSelfCheck();
             toast("已刷新");
         });
 
         // ===== Init =====
+        async function runSelfCheck() {
+            try {
+                const d = await apiGet("page/self_check");
+                // 仅在出现问题时追加诊断信息到 footer
+                const engineOk = d.engine && d.engine.initialized;
+                const dataOk = d.data_dir && d.data_dir.exists;
+                const routeOk = d.routes && d.routes.every(r => r.registered);
+                if (!engineOk || !dataOk || !routeOk) {
+                    const issues = [];
+                    if (!engineOk) issues.push("引擎未初始化");
+                    if (!dataOk) issues.push("数据目录不存在");
+                    if (!routeOk) issues.push("部分路由未注册");
+                    setEngineStatus(false, "自检: " + issues.join("、"));
+                }
+            } catch (e) {
+                if (isAuthError(e.message)) renderAuthHint();
+            }
+        }
+
         (async function init() {
             try {
                 await waitForBridge();
-                await Promise.all([loadStats(), loadChats("recent-chats", true), loadCollab()]);
+                await Promise.all([loadStats(), loadChats("recent-chats", true), loadCollab(), runSelfCheck()]);
             } catch (e) {
-                setEngineStatus(false, e.message);
+                if (isAuthError(e.message)) renderAuthHint();
+                else setEngineStatus(false, e.message);
             }
         })();
     </script>
