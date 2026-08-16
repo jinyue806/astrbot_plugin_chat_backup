@@ -3,167 +3,412 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>聊天记录备份</title>
+    <meta name="color-scheme" content="light dark">
+    <title>📚 聊天记录备份</title>
     <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
+        :root {
+            --bg: #f5f7fb;
+            --surface: rgba(255, 255, 255, 0.86);
+            --surface-strong: #ffffff;
+            --surface-muted: #eef2f7;
+            --border: rgba(15, 23, 42, 0.11);
+            --text: #162033;
+            --muted: #687386;
+            --primary: #4169e1;
+            --teal: #0f9f8f;
+            --amber: #d97706;
+            --rose: #e11d48;
+            --green: #16a34a;
+            --shadow: 0 18px 44px rgba(15, 23, 42, 0.09);
+            --spring: cubic-bezier(0.22, 1, 0.36, 1);
+            --user-bubble: #dbeafe;
+            --bot-bubble: #f1f5f9;
+        }
+        html[data-theme="dark"] {
+            --bg: #121720;
+            --surface: rgba(27, 34, 47, 0.86);
+            --surface-strong: #202939;
+            --surface-muted: #16202d;
+            --border: rgba(255, 255, 255, 0.12);
+            --text: #f8fafc;
+            --muted: #a8b2c4;
+            --shadow: 0 18px 44px rgba(0, 0, 0, 0.24);
+            --user-bubble: #2b4a7a;
+            --bot-bubble: #26303f;
+        }
+        * { box-sizing: border-box; }
+        html { min-height: 100%; background: var(--bg); }
         body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            background: #f5f5f5;
-            color: #333;
-            padding: 20px;
+            margin: 0;
+            min-height: 100vh;
+            color: var(--text);
+            font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+            background:
+                linear-gradient(130deg, rgba(15, 159, 143, 0.10), transparent 32%),
+                linear-gradient(40deg, rgba(217, 119, 6, 0.07), transparent 36%),
+                var(--bg);
         }
-        .container { max-width: 1200px; margin: 0 auto; }
-        h1 { margin-bottom: 20px; font-size: 24px; }
-        .stats {
+        button, input, select, textarea { font: inherit; color: inherit; }
+
+        /* ===== App Shell ===== */
+        .app-shell {
+            min-height: 100vh;
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 16px;
-            margin-bottom: 24px;
+            grid-template-columns: 236px minmax(0, 1fr);
         }
-        .stat-card {
-            background: white;
-            padding: 20px;
-            border-radius: 8px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-        }
-        .stat-card h3 { font-size: 14px; color: #666; margin-bottom: 8px; }
-        .stat-card .value { font-size: 32px; font-weight: 600; color: #333; }
-        .search-box {
-            background: white;
-            padding: 20px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-        }
-        .search-box input {
-            width: 100%;
-            padding: 12px;
-            border: 1px solid #ddd;
-            border-radius: 6px;
-            font-size: 14px;
-        }
-        .search-box button {
-            margin-top: 12px;
-            padding: 10px 24px;
-            background: #4a90e2;
-            color: white;
-            border: none;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-        }
-        .search-box button:hover { background: #357abd; }
-        .results { background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-        .result-item {
-            padding: 16px 20px;
-            border-bottom: 1px solid #eee;
-        }
-        .result-item:last-child { border-bottom: none; }
-        .result-item .header {
+        .sidebar {
+            position: sticky;
+            top: 0;
+            height: 100vh;
             display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
+            flex-direction: column;
+            gap: 18px;
+            padding: 18px 14px;
+            border-right: 1px solid var(--border);
+            background: color-mix(in srgb, var(--surface), var(--bg) 20%);
+            backdrop-filter: blur(22px);
         }
-        .result-item .time { font-size: 12px; color: #999; }
-        .result-item .role { 
-            font-size: 11px; 
-            padding: 2px 8px; 
-            border-radius: 12px;
-            background: #e8f4f8;
-            color: #3498db;
+        .brand-block { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 12px; align-items: center; padding: 0 4px; }
+        .brand-mark {
+            width: 40px; height: 40px; display: grid; place-items: center;
+            border-radius: 8px; color: #fff;
+            background: linear-gradient(145deg, var(--primary), var(--teal));
+            font-weight: 850; box-shadow: 0 12px 24px rgba(65, 105, 225, 0.24);
         }
-        .result-item .role.user { background: #fff3e0; color: #e67e22; }
-        .result-item .content { font-size: 14px; line-height: 1.5; }
-        .result-item .chat-id { font-size: 12px; color: #666; margin-top: 4px; }
-        .result-item .score { font-size: 11px; color: #999; }
-        .loading { padding: 40px; text-align: center; color: #999; }
-        .error { padding: 40px; text-align: center; color: #e74c3c; }
+        .brand-title { font-size: 16px; font-weight: 800; line-height: 1.1; }
+        .brand-sub { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; }
+        .nav-list { display: flex; flex-direction: column; gap: 4px; }
+        .nav-item {
+            display: flex; align-items: center; gap: 10px;
+            padding: 10px 12px; border-radius: 8px; border: none; background: transparent;
+            color: var(--muted); font-size: 14px; font-weight: 600; cursor: pointer;
+            text-align: left; transition: background .2s, color .2s;
+        }
+        .nav-item:hover { background: var(--surface-muted); color: var(--text); }
+        .nav-item.active { background: color-mix(in srgb, var(--primary), transparent 88%); color: var(--primary); }
+        .sidebar-footer { margin-top: auto; padding: 10px 6px; border-top: 1px solid var(--border); }
+        .status-pill {
+            display: inline-flex; align-items: center; gap: 6px;
+            font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+            background: color-mix(in srgb, var(--green), transparent 86%); color: var(--green);
+        }
+        .status-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+        .sidebar-footer p { margin: 8px 0 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+        /* ===== Workspace ===== */
+        .workspace { min-width: 0; padding: 24px 28px 40px; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+        .eyebrow { margin: 0 0 3px; color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; }
+        .topbar h2 { margin: 0; font-size: 24px; font-weight: 800; }
+        .top-actions { display: flex; gap: 8px; }
+        .icon-button {
+            width: 38px; height: 38px; display: grid; place-items: center;
+            border: 1px solid var(--border); border-radius: 8px; background: var(--surface-strong);
+            color: var(--muted); cursor: pointer; font-size: 16px; transition: .2s;
+        }
+        .icon-button:hover { color: var(--primary); border-color: var(--primary); }
+
+        /* ===== Stat Cards ===== */
+        .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 22px; }
+        .stat-card {
+            background: var(--surface-strong); border: 1px solid var(--border);
+            border-radius: 14px; padding: 18px 20px; box-shadow: var(--shadow);
+            position: relative; overflow: hidden;
+        }
+        .stat-card::after {
+            content: ""; position: absolute; inset: auto -20px -40px auto;
+            width: 90px; height: 90px; border-radius: 50%;
+            background: radial-gradient(circle, color-mix(in srgb, var(--primary), transparent 70%), transparent 70%);
+        }
+        .stat-card span { color: var(--muted); font-size: 13px; font-weight: 600; }
+        .stat-card strong { display: block; margin-top: 8px; font-size: 28px; font-weight: 800; }
+        .stat-card small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+        .stat-card .accent-teal { color: var(--teal); }
+        .stat-card .accent-amber { color: var(--amber); }
+        .stat-card .accent-rose { color: var(--rose); }
+
+        /* ===== Panels ===== */
+        .panel {
+            background: var(--surface-strong); border: 1px solid var(--border);
+            border-radius: 14px; padding: 18px 20px; box-shadow: var(--shadow);
+            margin-bottom: 18px;
+        }
+        .panel-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+        .panel-heading h3 { margin: 0; font-size: 16px; font-weight: 700; }
+
+        /* ===== Search ===== */
+        .search-row { display: flex; gap: 10px; flex-wrap: wrap; }
+        .search-row input {
+            flex: 1; min-width: 220px; padding: 10px 14px;
+            border: 1px solid var(--border); border-radius: 9px; background: var(--surface-strong);
+            color: var(--text); outline: none; font-size: 14px; transition: .2s;
+        }
+        .search-row input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary), transparent 84%); }
+        .btn {
+            padding: 10px 18px; border-radius: 9px; border: 1px solid var(--border);
+            background: var(--surface-strong); color: var(--text); font-weight: 700;
+            cursor: pointer; font-size: 14px; transition: .2s;
+        }
+        .btn:hover { background: var(--surface-muted); }
+        .btn-primary { background: var(--primary); color: #fff; border-color: transparent; }
+        .btn-primary:hover { filter: brightness(1.08); }
+        .btn-ghost { background: transparent; border-color: transparent; color: var(--primary); }
+
+        /* ===== Chat list ===== */
+        .chat-list { display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; }
+        .chat-item {
+            padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+            cursor: pointer; transition: .2s; background: var(--surface-strong);
+        }
+        .chat-item:hover { border-color: var(--primary); }
+        .chat-item.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary), transparent 92%); }
+        .chat-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .chat-item-top h4 { margin: 0; font-size: 14px; font-weight: 700; }
+        .chat-item-top .meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+        .chat-item .preview { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .type-badge { font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 700; }
+        .type-badge.group { background: color-mix(in srgb, var(--teal), transparent 86%); color: var(--teal); }
+        .type-badge.private { background: color-mix(in srgb, var(--primary), transparent 86%); color: var(--primary); }
+
+        /* ===== Messages ===== */
+        .messages { display: flex; flex-direction: column; gap: 12px; max-height: 520px; overflow-y: auto; padding-right: 4px; }
+        .message { display: flex; gap: 10px; max-width: 82%; }
+        .message.user { margin-left: auto; flex-direction: row-reverse; }
+        .message.bot { margin-right: auto; }
+        .avatar {
+            width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+            font-size: 15px; flex-shrink: 0; background: var(--surface-muted);
+        }
+        .message.user .avatar { background: var(--primary); color: #fff; }
+        .bubble {
+            padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.55;
+            white-space: pre-wrap; word-break: break-word; background: var(--bot-bubble);
+            border: 1px solid var(--border);
+        }
+        .message.user .bubble { background: var(--user-bubble); border-bottom-right-radius: 4px; }
+        .message.bot .bubble { border-bottom-left-radius: 4px; }
+        .msg-time { font-size: 11px; color: var(--muted); margin-top: 3px; }
+        .message.user .msg-time { text-align: right; }
+
+        /* ===== Search results ===== */
+        .search-results { display: flex; flex-direction: column; gap: 10px; }
+        .result-item { padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-strong); }
+        .result-item .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; gap: 8px; }
+        .result-item .content { font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+        .result-item .meta { margin-top: 6px; font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+        .score-pill { font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--teal), transparent 86%); color: var(--teal); }
+
+        /* ===== Collaborations ===== */
+        .collab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+        .collab-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-strong); }
+        .collab-card h4 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+        .collab-card .desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
+        .dot-badge { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+        .dot-badge.on { background: var(--green); }
+        .dot-badge.off { background: var(--muted); }
+
+        /* ===== Toast ===== */
+        .toast {
+            position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
+            background: var(--text); color: var(--bg); padding: 10px 20px; border-radius: 10px;
+            font-size: 14px; font-weight: 600; opacity: 0; pointer-events: none;
+            transition: .3s var(--spring); box-shadow: var(--shadow); z-index: 99;
+        }
+        .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+        .empty { text-align: center; color: var(--muted); padding: 30px 0; }
+        .section-title { font-size: 13px; font-weight: 800; color: var(--muted); letter-spacing: .3px; margin: 6px 0 10px; }
+
+        @media (max-width: 860px) {
+            .app-shell { grid-template-columns: 1fr; }
+            .sidebar { position: relative; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+            .nav-list { flex-direction: row; flex-wrap: wrap; }
+            .sidebar-footer { display: none; }
+        }
     </style>
 </head>
 <body>
-    <div class="container">
-        <h1>📦 聊天记录备份</h1>
-        <div class="stats">
-            <div class="stat-card">
-                <h3>总记录数</h3>
-                <div class="value" id="total-count">加载中...</div>
+    <div class="app-shell">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="brand-block">
+                <span class="brand-mark">📚</span>
+                <div>
+                    <div class="brand-title">聊天记录备份</div>
+                    <div class="brand-sub">History Backup</div>
+                </div>
             </div>
-            <div class="stat-card">
-                <h3>私聊记录</h3>
-                <div class="value" id="private-count">-</div>
+            <nav class="nav-list">
+                <button class="nav-item active" data-view="overview"><span>📊</span> 概览</button>
+                <button class="nav-item" data-view="chats"><span>💬</span> 会话</button>
+                <button class="nav-item" data-view="search"><span>🔍</span> 搜索</button>
+                <button class="nav-item" data-view="collab"><span>🤝</span> 协作</button>
+            </nav>
+            <div class="sidebar-footer">
+                <span class="status-pill" id="engine-status"><span class="dot"></span> 加载中</span>
+                <p id="engine-summary">正在连接备份引擎…</p>
             </div>
-            <div class="stat-card">
-                <h3>群聊记录</h3>
-                <div class="value" id="group-count">-</div>
-            </div>
-        </div>
-        <div class="search-box">
-            <input type="text" id="search-input" placeholder="搜索聊天记录...">
-            <button onclick="doSearch()">搜索</button>
-        </div>
-        <div class="results" id="results">
-            <div class="loading">输入关键词开始搜索</div>
-        </div>
+        </aside>
+
+        <!-- Workspace -->
+        <section class="workspace">
+            <header class="topbar">
+                <div>
+                    <p class="eyebrow">Dashboard</p>
+                    <h2 id="page-title">概览</h2>
+                </div>
+                <div class="top-actions">
+                    <button class="icon-button" id="theme-toggle" title="切换主题">🌓</button>
+                    <button class="icon-button" id="refresh-button" title="刷新">⟳</button>
+                </div>
+            </header>
+
+            <!-- Overview -->
+            <section id="view-overview" class="view">
+                <div class="stat-grid">
+                    <article class="stat-card">
+                        <span>总记录数</span>
+                        <strong id="stat-total">-</strong>
+                        <small>全部消息</small>
+                    </article>
+                    <article class="stat-card">
+                        <span>私聊记录</span>
+                        <strong class="accent-teal" id="stat-private">-</strong>
+                        <small>一对一</small>
+                    </article>
+                    <article class="stat-card">
+                        <span>群聊记录</span>
+                        <strong class="accent-amber" id="stat-group">-</strong>
+                        <small>群组</small>
+                    </article>
+                    <article class="stat-card">
+                        <span>会话数</span>
+                        <strong class="accent-rose" id="stat-chats">-</strong>
+                        <small>已备份</small>
+                    </article>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-heading">
+                        <h3>最近会话</h3>
+                        <button class="btn btn-ghost" data-goto="chats">查看全部 →</button>
+                    </div>
+                    <div class="chat-list" id="recent-chats"></div>
+                </div>
+            </section>
+
+            <!-- Chats -->
+            <section id="view-chats" class="view" style="display:none">
+                <div class="panel">
+                    <div class="panel-heading">
+                        <h3>会话列表</h3>
+                        <div class="search-row" style="max-width:280px">
+                            <select id="chat-type-filter" class="btn" style="width:100%">
+                                <option value="all">全部类型</option>
+                                <option value="private">私聊</option>
+                                <option value="group">群聊</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="chat-list" id="chat-list"></div>
+                </div>
+                <div class="panel" id="chat-messages-panel">
+                    <div class="panel-heading">
+                        <h3 id="chat-title">选择会话查看消息</h3>
+                        <span class="meta" id="chat-meta" style="font-size:12px;color:var(--muted)"></span>
+                    </div>
+                    <div class="messages" id="messages">
+                        <div class="empty">👈 从左侧选择一个会话</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Search -->
+            <section id="view-search" class="view" style="display:none">
+                <div class="panel">
+                    <div class="panel-heading"><h3>语义检索</h3></div>
+                    <div class="search-row">
+                        <input type="text" id="search-input" placeholder="输入关键词，检索历史聊天…">
+                        <button class="btn btn-primary" id="search-btn">搜索</button>
+                    </div>
+                </div>
+                <div class="panel">
+                    <div class="panel-heading">
+                        <h3>搜索结果</h3>
+                        <span class="meta" id="search-count" style="font-size:12px;color:var(--muted)"></span>
+                    </div>
+                    <div class="search-results" id="search-results">
+                        <div class="empty">🔍 输入关键词开始检索</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Collab -->
+            <section id="view-collab" class="view" style="display:none">
+                <div class="panel">
+                    <div class="panel-heading"><h3>跨插件协作</h3></div>
+                    <p style="color:var(--muted);font-size:14px;line-height:1.6;margin:0 0 14px">
+                        本插件定位为「全量保真消息中枢」：记忆提炼委托 LivingMemory，风格学习委托 Self-Learning，本插件只做保真备份 + 语义检索。
+                    </p>
+                    <div class="collab-grid" id="collab-grid">
+                        <div class="collab-card">
+                            <h4><span class="dot-badge off" id="collab-lm-dot"></span> LivingMemory</h4>
+                            <div class="desc" id="collab-lm-desc">检测中…</div>
+                        </div>
+                        <div class="collab-card">
+                            <h4><span class="dot-badge off" id="collab-sl-dot"></span> Self-Learning</h4>
+                            <div class="desc" id="collab-sl-desc">检测中…</div>
+                        </div>
+                        <div class="collab-card">
+                            <h4>📤 历史回填</h4>
+                            <div class="desc" id="collab-backfill-desc">使用 <code>/backup export</code> 导出对话对，或回填给 Self-Learning。</div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </section>
     </div>
+
+    <div class="toast" id="toast"></div>
+
     <script>
+        // ===== Bridge =====
         const BRIDGE_URL = "/api/plugin/page/bridge-sdk.js";
         let bridgeReady = false;
         let bridgeScriptLoaded = false;
 
-        // 手动加载 bridge SDK（AstrBot 未自动注入时的兜底，只加载一次）
         function loadBridgeScript() {
             return new Promise((resolve, reject) => {
-                if (window.AstrBotPluginPage) { resolve(); return; }
-                if (bridgeScriptLoaded) { reject(new Error("Bridge load failed")); return; }
-                bridgeScriptLoaded = true;
-                const script = document.createElement('script');
-                script.src = BRIDGE_URL;
-                script.onload = () => {
-                    if (window.AstrBotPluginPage) { resolve(); return; }
-                    reject(new Error("Bridge script loaded but SDK not present"));
-                };
-                script.onerror = () => reject(new Error("Bridge script load failed"));
-                document.head.appendChild(script);
+                if (bridgeScriptLoaded) { resolve(); return; }
+                const s = document.createElement("script");
+                s.src = BRIDGE_URL;
+                s.onload = () => { bridgeScriptLoaded = true; resolve(); };
+                s.onerror = () => reject(new Error("bridge-sdk.js 加载失败"));
+                document.head.appendChild(s);
             });
         }
 
-        function waitForBridge(timeout = 5000) {
+        function waitForBridge(timeout = 6000) {
             return new Promise((resolve, reject) => {
-                const start = Date.now();
-                const tryResolve = () => {
+                const check = () => {
                     if (window.AstrBotPluginPage) {
-                        const p = window.AstrBotPluginPage.ready ?
-                            window.AstrBotPluginPage.ready() : Promise.resolve();
-                        return p.then(() => { bridgeReady = true; resolve(); });
+                        window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); });
+                        return;
                     }
-                    return Promise.reject();
+                    if (!bridgeScriptLoaded) {
+                        loadBridgeScript().then(check).catch(reject);
+                        return;
+                    }
+                    reject(new Error("Bridge timeout"));
                 };
-                // 已就绪则直接用；否则先手动加载 SDK 兜底，再轮询等待
-                tryResolve().catch(() => {
-                    loadBridgeScript()
-                        .then(tryResolve)
-                        .catch(() => {});
-                    const poll = () => {
-                        tryResolve().catch(() => {
-                            if (Date.now() - start > timeout) {
-                                reject(new Error("Bridge timeout"));
-                                return;
-                            }
-                            setTimeout(poll, 100);
-                        });
-                    };
-                    setTimeout(poll, 100);
-                });
+                check();
+                setTimeout(() => { if (!bridgeReady) reject(new Error("Bridge timeout")); }, timeout);
             });
         }
 
         async function bridgeApi(method, path, params) {
             await waitForBridge();
-            const buildEndpoint = (p) => {
-                const clean = String(p).replace(/^\/+/, "");
-                return clean.replace(/\/+/g, "/");
-            };
+            const buildEndpoint = (p) => String(p).replace(/^\/+/, "").replace(/\/+/g, "/");
             if (method === "GET") {
                 const qp = path.indexOf("?");
                 if (qp !== -1) {
@@ -177,91 +422,215 @@
             return await window.AstrBotPluginPage.apiPost(buildEndpoint(path), params || {});
         }
 
-        async function doSearch() {
-            const query = document.getElementById('search-input').value.trim();
-            if (!query) return;
-
-            const container = document.getElementById('results');
-            container.innerHTML = '<div class="loading">搜索中...</div>';
-
-            try {
-                const data = await bridgeApi("GET", "page/search?q=" + encodeURIComponent(query));
-                const payload = data.status ? data : { status: "ok", data: data };
-                if (payload.status !== "ok") {
-                    container.innerHTML = `<div class="error">${payload.message || '搜索失败'}</div>`;
-                    return;
-                }
-                displayResults(payload.data.items);
-            } catch (e) {
-                container.innerHTML = `<div class="error">请求失败: ${e.message}</div>`;
-            }
+        async function apiGet(path, params) {
+            const qp = Object.entries(params || {}).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+            const data = await bridgeApi("GET", path + (qp ? "?" + qp : ""));
+            const payload = data && data.status ? data : { status: "ok", data: data };
+            if (payload.status !== "ok") throw new Error(payload.message || "请求失败");
+            return payload.data;
         }
 
-        function displayResults(items) {
-            const container = document.getElementById('results');
-            if (!items || items.length === 0) {
-                container.innerHTML = '<div class="loading">暂无结果</div>';
-                return;
-            }
-            container.innerHTML = items.map(item => `
-                <div class="result-item">
-                    <div class="header">
-                        <span class="role ${item.role === 'user' ? 'user' : ''}">${item.role === 'user' ? '👤 用户' : '🤖 助手'}</span>
-                        <span class="time">${formatTime(item.timestamp)}</span>
-                    </div>
-                    <div class="content">${escapeHtml(item.content)}</div>
-                    <div class="chat-id">
-                        来自: ${item.chat_id} |
-                        相关度: ${item.score ? item.score.toFixed(3) : '-'}
-                    </div>
-                </div>
-            `).join('');
-        }
-
-        function formatTime(ts) {
-            if (!ts) return '-';
-            // ts 可能是 ISO 字符串或数字时间戳
-            const d = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
-            if (isNaN(d.getTime())) return '-';
-            return d.toLocaleString('zh-CN', { hour12: false });
-        }
-
+        // ===== UI helpers =====
+        const $ = (id) => document.getElementById(id);
         function escapeHtml(text) {
-            if (!text) return '';
-            const div = document.createElement('div');
+            if (!text) return "";
+            const div = document.createElement("div");
             div.textContent = text;
             return div.innerHTML;
         }
+        function formatTime(ts) {
+            if (!ts) return "-";
+            const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
+            if (isNaN(d.getTime())) return "-";
+            return d.toLocaleString("zh-CN", { hour12: false });
+        }
+        function toast(msg) {
+            const t = $("toast");
+            t.textContent = msg;
+            t.classList.add("show");
+            setTimeout(() => t.classList.remove("show"), 2400);
+        }
+        function setEngineStatus(ok, msg) {
+            const pill = $("engine-status");
+            pill.style.color = ok ? "var(--green)" : "var(--rose)";
+            pill.innerHTML = `<span class="dot"></span> ${ok ? "运行中" : "异常"}`;
+            $("engine-summary").textContent = msg || "";
+        }
 
-        // 加载统计
+        // ===== Navigation =====
+        const titles = { overview: "概览", chats: "会话", search: "搜索", collab: "协作" };
+        function goto(view) {
+            document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
+            document.querySelectorAll(".view").forEach(v => { v.style.display = v.id === "view-" + view ? "" : "none"; });
+            $("page-title").textContent = titles[view] || "概览";
+        }
+        document.querySelectorAll(".nav-item").forEach(b => b.addEventListener("click", () => goto(b.dataset.view)));
+        document.querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", () => goto(b.dataset.goto)));
+
+        // ===== Theme =====
+        function initTheme() {
+            const saved = localStorage.getItem("cb-theme");
+            const dark = saved ? saved === "dark" : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        }
+        $("theme-toggle").addEventListener("click", () => {
+            const cur = document.documentElement.getAttribute("data-theme") === "dark";
+            document.documentElement.setAttribute("data-theme", cur ? "light" : "dark");
+            localStorage.setItem("cb-theme", cur ? "light" : "dark");
+        });
+        initTheme();
+
+        // ===== Data loading =====
+        let currentChat = null;
+        let chatPage = 1;
+        const PAGE_SIZE = 40;
+
         async function loadStats() {
             try {
-                const data = await bridgeApi("GET", "page/stats");
-                // bridge 可能返回完整 {status, data} 或已提取的 data
-                const payload = data.status ? data : { status: "ok", data: data };
-                if (payload.status === "ok") {
-                    const d = payload.data;
-                    document.getElementById('total-count').textContent = d.total || 0;
-                    document.getElementById('private-count').textContent = d.private_count || 0;
-                    document.getElementById('group-count').textContent = d.group_count || 0;
-                } else {
-                    document.getElementById('total-count').textContent = '错误';
-                    document.getElementById('private-count').textContent = '-';
-                    document.getElementById('group-count').textContent = '-';
-                }
+                const d = await apiGet("page/stats");
+                $("stat-total").textContent = (d.total ?? d.total_documents ?? 0).toLocaleString();
+                $("stat-private").textContent = (d.private_count ?? 0).toLocaleString();
+                $("stat-group").textContent = (d.group_count ?? 0).toLocaleString();
+                $("stat-chats").textContent = (d.total_chats ?? 0).toLocaleString();
+                const vec = d.vector_enabled ? "向量+BM25" : "纯BM25";
+                setEngineStatus(true, `SQLite ${(d.total_documents ?? 0).toLocaleString()} 条 · ${vec} · ${d.total_size_mb ?? 0} MB`);
             } catch (e) {
-                document.getElementById('total-count').textContent = '错误';
-                document.getElementById('private-count').textContent = '-';
-                document.getElementById('group-count').textContent = '-';
+                setEngineStatus(false, e.message);
+                toast("统计加载失败: " + e.message);
             }
         }
 
-        loadStats();
+        function renderChatItem(chat, active) {
+            const div = document.createElement("div");
+            div.className = "chat-item" + (active ? " active" : "");
+            const type = chat.type === "group" ? "group" : "private";
+            const label = chat.type === "group" ? "群聊" : "私聊";
+            div.innerHTML = `
+                <div class="chat-item-top">
+                    <h4>${escapeHtml(chat.chat_id)}</h4>
+                    <span class="type-badge ${type}">${label}</span>
+                </div>
+                <div class="preview">${escapeHtml(chat.last_message) || "（空）"}</div>
+                <div class="meta" style="margin-top:4px;font-size:11px">
+                    ${chat.message_count} 条 · ${formatTime(chat.last_time)}
+                </div>`;
+            div.addEventListener("click", () => selectChat(chat));
+            return div;
+        }
 
-        // 回车搜索
-        document.getElementById('search-input').addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') doSearch();
+        async function loadChats(containerId, recent) {
+            try {
+                const filter = recent ? "all" : ($("chat-type-filter") ? $("chat-type-filter").value : "all");
+                const d = await apiGet("page/chats", { type: filter });
+                const items = d.items || [];
+                const container = $(containerId);
+                container.innerHTML = "";
+                if (!items.length) { container.innerHTML = '<div class="empty">暂无会话</div>'; return; }
+                const shown = recent ? items.slice(0, 6) : items;
+                shown.forEach(c => container.appendChild(renderChatItem(c, currentChat && c.chat_id === currentChat.chat_id)));
+            } catch (e) {
+                toast("会话加载失败: " + e.message);
+            }
+        }
+
+        async function selectChat(chat) {
+            currentChat = chat;
+            chatPage = 1;
+            loadChats("chat-list", false);
+            loadChats("recent-chats", true);
+            $("chat-title").textContent = chat.chat_id;
+            $("chat-meta").textContent = `${chat.type === "group" ? "群聊" : "私聊"} · ${chat.message_count} 条`;
+            await loadMessages(chat.filename, 1);
+        }
+
+        async function loadMessages(filename, page) {
+            try {
+                const d = await apiGet("page/chat", { filename, page, size: PAGE_SIZE });
+                const msgs = d.messages || [];
+                const container = $("messages");
+                if (page === 1) container.innerHTML = "";
+                if (!msgs.length && page === 1) { container.innerHTML = '<div class="empty">无消息</div>'; return; }
+                msgs.forEach(m => {
+                    const div = document.createElement("div");
+                    const role = (m.role === "assistant" || m.role === "bot") ? "bot" : "user";
+                    div.className = "message " + role;
+                    div.innerHTML = `
+                        <div class="avatar">${role === "user" ? "👤" : "🤖"}</div>
+                        <div>
+                            <div class="bubble">${escapeHtml(m.content)}</div>
+                            <div class="msg-time">${formatTime(m.timestamp)}</div>
+                        </div>`;
+                    container.appendChild(div);
+                });
+                container.scrollTop = container.scrollHeight;
+            } catch (e) {
+                toast("消息加载失败: " + e.message);
+            }
+        }
+
+        function renderResult(item) {
+            const div = document.createElement("div");
+            div.className = "result-item";
+            const role = (item.role === "assistant" || item.role === "bot") ? "🤖 Bot" : "👤 用户";
+            div.innerHTML = `
+                <div class="head">
+                    <span style="font-weight:700;font-size:13px">${role} · ${escapeHtml(item.chat_id)}</span>
+                    <span class="score-pill">${item.score ? item.score.toFixed(3) : "-"}</span>
+                </div>
+                <div class="content">${escapeHtml(item.content)}</div>
+                <div class="meta"><span>🕒 ${formatTime(item.timestamp)}</span>${item.sender_name ? "<span>· " + escapeHtml(item.sender_name) + "</span>" : ""}</div>`;
+            return div;
+        }
+
+        async function doSearch() {
+            const q = $("search-input").value.trim();
+            if (!q) return;
+            const container = $("search-results");
+            container.innerHTML = '<div class="empty">搜索中…</div>';
+            try {
+                const d = await apiGet("page/search", { q, k: 20 });
+                const items = d.items || [];
+                $("search-count").textContent = items.length ? `${items.length} 条结果` : "";
+                container.innerHTML = "";
+                if (!items.length) { container.innerHTML = '<div class="empty">未找到相关记录</div>'; return; }
+                items.forEach(it => container.appendChild(renderResult(it)));
+            } catch (e) {
+                container.innerHTML = `<div class="empty" style="color:var(--rose)">${escapeHtml(e.message)}</div>`;
+            }
+        }
+
+        async function loadCollab() {
+            try {
+                const d = await apiGet("page/collab");
+                $("collab-lm-dot").className = "dot-badge " + (d.livingmemory_detected ? "on" : "off");
+                $("collab-lm-desc").textContent = d.livingmemory_detected
+                    ? "已加载。长期记忆提炼委托给 LivingMemory，本插件仅提供全量原始消息。"
+                    : "未加载。可安装 astrbot_plugin_livingmemory 启用记忆协作。";
+                $("collab-sl-dot").className = "dot-badge " + (d.self_learning_detected ? "on" : "off");
+                $("collab-sl-desc").textContent = d.self_learning_detected
+                    ? "已加载。风格/黑话学习委托给 Self-Learning，本插件可为其回填历史对话对。"
+                    : "未加载。可安装 astrbot_plugin_self_learning 并启用历史回填。";
+            } catch (e) { /* 忽略 */ }
+        }
+
+        // ===== Events =====
+        $("search-btn").addEventListener("click", doSearch);
+        $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
+        if ($("chat-type-filter")) $("chat-type-filter").addEventListener("change", () => loadChats("chat-list", false));
+        $("refresh-button").addEventListener("click", () => {
+            loadStats(); loadChats("chat-list", false); loadChats("recent-chats", true); loadCollab();
+            toast("已刷新");
         });
+
+        // ===== Init =====
+        (async function init() {
+            try {
+                await waitForBridge();
+                await Promise.all([loadStats(), loadChats("recent-chats", true), loadCollab()]);
+            } catch (e) {
+                setEngineStatus(false, e.message);
+            }
+        })();
     </script>
 </body>
 </html>

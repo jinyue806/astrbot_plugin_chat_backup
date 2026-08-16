@@ -48,5 +48,15 @@
         "description": "/backup search 默认返回的检索结果数量",
         "type": "int",
         "default": 10
+    },
+    "sync_to_self_learning": {
+        "description": "是否将历史对话对导出/回填给 Self-Learning 插件（风格学习原料）",
+        "type": "bool",
+        "default": true
+    },
+    "sync_to_livingmemory": {
+        "description": "是否将备份导出为 LivingMemory 可导入格式（长期记忆重建）",
+        "type": "bool",
+        "default": true
     }
 }

@@ -1,6 +1,6 @@
 # 🦊 AstrBot 聊天记录备份插件
 
-实时备份聊天记录，防止对话历史丢失。支持混合检索（BM25 + FAISS）语义搜索。
+实时备份聊天记录，防止对话历史丢失。支持混合检索（BM25 + FAISS）语义搜索，并可作为**全量保真消息中枢**与 LivingMemory（长期记忆）和 Self-Learning（自主学习）两个插件协作。
 
 ## ✨ 功能特点
 
@@ -11,28 +11,29 @@
 - 🔍 **混合检索**：BM25 (FTS5) 全文检索 + FAISS 向量检索，RRF 融合排序
 - 🧠 **语义搜索**：/backup search 关键词 返回相关聊天记录
 - 🗑️ **记录管理**：/backup delete <id> 删除记录
-- 🔧 **灵活配置**：支持白名单、黑名单等设置
-- 🌐 **WebUI 浏览**：内置可视化界面，支持语义检索
+- 🌐 **双端 WebUI**：独立端口 WebUI + AstrBot Dashboard 内嵌页，现代化仪表盘
+- 🤝 **跨插件协作**：自动检测 LivingMemory / Self-Learning，提供历史回填
+- 🔧 **灵活配置**：支持白名单、黑名单、协作开关等设置
 
-## 📦 安装
+## 🚀 快速开始
 
-在 AstrBot 中使用以下命令安装：
+### 安装
 
 ```
 plugin i https://github.com/Omnitopia/astrbot_plugin_history
 ```
 
-或者在 WebUI 的插件市场中搜索「聊天记录备份」。
+或 在 WebUI 的插件市场中搜索「聊天记录备份」。
 
-## 🚀 语义检索
-
-### 命令
+### 常用命令
 
 ```
 /backup search <关键词>     # 混合检索聊天记录
 /backup delete <id>         # 删除指定记录（ID 来自搜索结果）
 /backup stats               # 查看统计信息
 /backup rebuild             # 重建检索索引
+/backup export              # 导出对话对（供其他插件回填）
+/backup status              # 查看跨插件协作状态
 /backup help                # 显示帮助
 ```
 
@@ -48,30 +49,65 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_history
 
 ## 🌐 WebUI 访问
 
-启用 WebUI 后，根据你的部署方式访问：
+本插件提供两套 WebUI，均可浏览会话、检索消息：
+
+1. **独立 WebUI**（默认端口 8866）—— `http://localhost:8866`
+2. **AstrBot Dashboard 内嵌页** —— 在 AstrBot Dashboard 中打开「聊天记录备份」插件页面
+
+### 独立 WebUI（端口 8866）
 
 **本地部署**
 ```
 http://localhost:8866
 ```
 
-**Docker 部署**
-
-启动容器时必须添加端口映射，否则无法访问：
+**Docker 部署**（需端口映射）
 ```bash
 docker run ... -p 8866:8866 ...
 ```
-然后访问 `http://localhost:8866`
 
 **云服务器 / VPS**
+1. 在安全组/防火墙添加入站规则：协议 TCP、端口 8866、来源 0.0.0.0/0
+2. 用公网 IP 访问 `http://公网IP:8866`
 
-需要两步：
-1. 在云服务商控制台找到「安全组」或「防火墙」，添加一条入站规则（一般是「+添加」/「新建规则」选项）：协议 TCP、端口 8866、来源 0.0.0.0/0
-2. 用服务器公网 IP 访问：`http://公网IP:8866`
+> ⚠️ 云服务器部署时 WebUI 暴露在公网，建议设置 `webui_password` 开启密码保护
 
-> ⚠️ 云服务器部署时 WebUI 暴露在公网，建议设置 `webui_password` 开启密码保护（见下方配置项）
+## 🤝 跨插件协作
 
-> 📝 端口号可在插件配置中修改（默认 8866）
+本插件定位为「**全量保真消息中枢**」：它与两个互补插件分工而非重复：
+
+| 插件 | 角色 | 本插件提供的支持 |
+|------|------|-----------------|
+| **LivingMemory** | 长期记忆「档案馆」 | 导出 memory_transfer 格式，供其重建长期记忆 |
+| **Self-Learning** | 风格/黑话「学生」 | 导出/回填历史对话对，快速重建学习原料 |
+
+### 自动能力检测
+
+插件启动时自动检测这两个插件是否已加载，并在 `/backup status` 中展示。检测到后，本插件只做**保真备份 + 检索**，把「提炼记忆 / 学习风格」明确委托给它们，避免重复提炼。
+
+### 导出对话对（回填原料）
+
+```
+/backup export
+```
+
+导出两个文件到 `{astrbot_data}/plugin_data/astrbot_plugin_history/collab/`：
+
+- `export.jsonl` — 通用 user→bot 对话对
+- `livingmemory_transfer.json` — LivingMemory 兼容导入格式
+
+### 回填给 Self-Learning
+
+```
+# 直接调用 self_learning 的 Hub API 回填
+/backup export backfill=http://127.0.0.1:7833 [limit=500]
+```
+
+> 需先启动 Self-Learning 的独立 WebUI（默认端口 7833），并确保 `sync_to_self_learning` 开启。
+
+### 工具注册兼容
+
+Agent 检索工具 `search_chat_backup` 优先通过 `add_llm_tools` 注册（与 LivingMemory 一致），回退到 `register_tool`，确保多插件共存时 Agent 可同时调用多个工具。
 
 ## ⚙️ 配置项
 
@@ -87,6 +123,8 @@ docker run ... -p 8866:8866 ...
 | `webui_port` | int | 8866 | WebUI 端口号 |
 | `webui_password` | str | "" | WebUI 访问密码，为空则不启用验证（云服务器部署建议设置）|
 | `search_top_k` | int | 10 | `/backup search` 默认返回的检索结果数量 |
+| `sync_to_self_learning` | bool | true | 是否导出/回填历史对话对给 Self-Learning |
+| `sync_to_livingmemory` | bool | true | 是否导出 LivingMemory 可导入格式 |
 
 ## 📁 数据存储
 
@@ -99,6 +137,9 @@ docker run ... -p 8866:8866 ...
 ├── chat_backup.index         # FAISS 向量索引（可选）
 ├── 123456789_private.jsonl    # 私聊记录
 ├── 987654321_group.jsonl      # 群聊记录
+├── collab/                    # 跨插件协作导出
+│   ├── export.jsonl           #   通用 user→bot 对话对
+│   └── livingmemory_transfer.json  # LivingMemory 兼容格式
 └── ...
 ```
 
