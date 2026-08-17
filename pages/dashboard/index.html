@@ -241,6 +241,7 @@
             .sidebar-footer { display: none; }
         }
     </style>
+    <script src="/api/plugin/page/bridge-sdk.js"></script>
 </head>
 <body>
     <div class="app-shell">
@@ -434,19 +435,15 @@
 
         function waitForBridge(timeout = 6000) {
             return new Promise((resolve, reject) => {
-                const check = () => {
+                const timer = setInterval(() => {
                     if (window.AstrBotPluginPage) {
-                        window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); });
-                        return;
+                        clearInterval(timer);
+                        window.AstrBotPluginPage.ready().then(() => { bridgeReady = true; resolve(); }).catch(reject);
                     }
-                    if (!bridgeScriptLoaded) {
-                        loadBridgeScript().then(check).catch(reject);
-                        return;
-                    }
-                    reject(new Error("Bridge timeout（页面未在 Dashboard 内嵌环境中运行）"));
-                };
-                check();
-                setTimeout(() => { if (!bridgeReady) reject(new Error("Bridge timeout")); }, timeout);
+                }, 100);
+                setTimeout(() => {
+                    if (!bridgeReady) { clearInterval(timer); reject(new Error("Bridge timeout")); }
+                }, timeout);
             });
         }
 
@@ -549,14 +546,14 @@
 
         // ===== Theme =====
         function initTheme() {
-            const saved = localStorage.getItem("cb-theme");
+            let saved = ""; try { saved = localStorage.getItem("cb-theme") || ""; } catch(e) {}
             const dark = saved ? saved === "dark" : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
             document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
         }
         $("theme-toggle").addEventListener("click", () => {
             const cur = document.documentElement.getAttribute("data-theme") === "dark";
             document.documentElement.setAttribute("data-theme", cur ? "light" : "dark");
-            localStorage.setItem("cb-theme", cur ? "light" : "dark");
+            try { localStorage.setItem("cb-theme", cur ? "light" : "dark"); } catch(e) {}
         });
         initTheme();
 

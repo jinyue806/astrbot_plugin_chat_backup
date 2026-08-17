@@ -74,7 +74,7 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     # 统计
     # ------------------------------------------------------------------
-    async def get_stats(self):
+    async def get_stats(self, plugin_name: str = ""):
         """获取统计信息
 
         容错策略：即使引擎未初始化或 SQLite 不可用，也从 JSONL 文件
@@ -202,7 +202,7 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     # 会话列表
     # ------------------------------------------------------------------
-    async def list_chats(self):
+    async def list_chats(self, plugin_name: str = ""):
         """获取聊天会话列表
 
         容错策略：即使引擎未初始化，也从 JSONL 文件读取会话列表。
@@ -264,7 +264,7 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     # 单个会话消息
     # ------------------------------------------------------------------
-    async def get_chat(self):
+    async def get_chat(self, plugin_name: str = ""):
         """获取单个会话的消息（分页）
 
         直接从 JSONL 文件读取，不依赖引擎是否初始化。
@@ -316,7 +316,7 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     # 搜索
     # ------------------------------------------------------------------
-    async def search(self):
+    async def search(self, plugin_name: str = ""):
         """搜索聊天记录
 
         容错策略：引擎可用时走混合检索；引擎不可用但 JSONL 有数据时
@@ -406,7 +406,7 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     # 自检诊断
     # ------------------------------------------------------------------
-    async def self_check(self):
+    async def self_check(self, plugin_name: str = ""):
         """返回插件运行状态、引擎健康度与路由注册自检，便于排查 Dashboard 页面异常。"""
         # 注意：不要在 report 内再放一个 "status" 键。
         # Dashboard bridge 会对 {"status":"ok","data":value} 自动解包成 value，
@@ -509,7 +509,7 @@ class PluginPageApi:
     # ------------------------------------------------------------------
     # 协作状态
     # ------------------------------------------------------------------
-    async def collab_status(self):
+    async def collab_status(self, plugin_name: str = ""):
         """获取跨插件协作状态"""
         collab = getattr(self.plugin, "collaboration", None)
         if collab is None:
