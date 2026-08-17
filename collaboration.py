@@ -84,8 +84,9 @@ class CollaborationManager:
 
     def status(self) -> dict[str, Any]:
         """返回协作状态（供 WebUI / 命令展示）。"""
-        if not self._detected:
-            self.detect_plugins()
+        # 不缓存检测：插件加载有先后，__init__ 时 detect 会因时序误报。
+        # 每次都重新扫描 star_registry，代价仅遍历一个 list。
+        self.detect_plugins()
         return {
             "livingmemory_detected": self._livingmemory is not None,
             "self_learning_detected": self._self_learning is not None,

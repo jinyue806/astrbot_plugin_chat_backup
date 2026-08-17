@@ -540,6 +540,9 @@
             document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
             document.querySelectorAll(".view").forEach(v => { v.style.display = v.id === "view-" + view ? "" : "none"; });
             $("page-title").textContent = titles[view] || "概览";
+            if (view === "chats" && !document.querySelector("#chat-list > .chat-item")) {
+                loadChats("chat-list", false);
+            }
         }
         document.querySelectorAll(".nav-item").forEach(b => b.addEventListener("click", () => goto(b.dataset.view)));
         document.querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", () => goto(b.dataset.goto)));
