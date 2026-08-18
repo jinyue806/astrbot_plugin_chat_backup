@@ -71,5 +71,29 @@
     "type": "bool",
     "hint": "开启后可将备份导出为 LivingMemory 可导入的 memory_transfer 格式，用于长期记忆重建。",
     "default": true
+  },
+  "queue_maxsize": {
+    "description": "异步队列最大容量",
+    "type": "int",
+    "hint": "实时备份的写入队列最大容量，队列满时降级为同步写入当前消息（不丢消息）。",
+    "default": 1000
+  },
+  "batch_size": {
+    "description": "批量写入的批次大小",
+    "type": "int",
+    "hint": "后台写入任务攒满多少条后批量落盘一次，减少文件开关与数据库事务次数。",
+    "default": 20
+  },
+  "batch_interval_seconds": {
+    "description": "批量写入的刷新间隔（秒）",
+    "type": "float",
+    "hint": "即使批次未攒满，后台任务每过该秒数也会把已入队消息落盘一次，控制最大落盘延迟。",
+    "default": 2.0
+  },
+  "save_message_chain": {
+    "description": "是否保存完整消息链（非文本元信息）",
+    "type": "bool",
+    "hint": "开启后保存图片/语音/at/文件/表情等非文本消息的完整元信息，关闭则只存纯文本。",
+    "default": true
   }
 }

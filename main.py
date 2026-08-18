@@ -49,6 +49,21 @@ class BackupEngine:
         self.db_path = self.data_dir / "chat_backup.db"
         self.text_processor = TextProcessor()
 
+        # 异步写入队列相关配置（实时备份解耦）
+        self.queue_maxsize = max(int(self.config.get("queue_maxsize", 1000)), 1)
+        self.batch_size = max(int(self.config.get("batch_size", 20)), 1)
+        self.batch_interval_seconds = max(
+            float(self.config.get("batch_interval_seconds", 2.0)), 0.1
+        )
+        self.save_message_chain = bool(self.config.get("save_message_chain", True))
+
+        # 后台 writer task / 队列 / 停止标记 / 待写入去重集合
+        self.queue: Optional[asyncio.Queue] = None
+        self._writer_task: Optional[asyncio.Task] = None
+        self._writer_stop: Optional[asyncio.Event] = None
+        # 已入队但尚未落盘的消息_id 集合，用于异步窗口内的实时去重
+        self._pending_message_ids: set = set()
+
         # 构建检索器
         self.bm25_retriever = BM25Retriever(
             str(self.db_path), self.text_processor
@@ -113,6 +128,19 @@ class BackupEngine:
             logger.error(f"⚠️ JSONL 迁移失败（不影响 JSONL 存储）: {e}")
             errors.append(f"migrate: {e}")
 
+        # 5. 启动后台写入任务（监听与落盘解耦，批量写入）
+        try:
+            self.queue = asyncio.Queue(maxsize=self.queue_maxsize)
+            self._writer_stop = asyncio.Event()
+            self._writer_task = asyncio.create_task(self._writer_loop())
+            logger.info(
+                f"🔁 后台批量写入任务已启动 (queue_maxsize={self.queue_maxsize}, "
+                f"batch_size={self.batch_size}, interval={self.batch_interval_seconds}s)"
+            )
+        except Exception as e:
+            logger.error(f"⚠️ 后台写入任务启动失败（将退化为同步写入）: {e}")
+            errors.append(f"writer: {e}")
+
         if errors:
             logger.warning(f"备份引擎部分初始化失败（{len(errors)} 项），JSONL 存储仍可用: {'; '.join(errors)}")
         else:
@@ -141,9 +169,24 @@ class BackupEngine:
             logger.warning(f"⚠️ 向量检索不可用，降级为纯 BM25 检索: {e}")
             self.vector_retriever = VectorRetriever(None, config=self.config)
 
+    @staticmethod
+    async def _column_exists(db, table: str, column: str) -> bool:
+        """检查表中是否存在指定列（用于 ALTER 加列的幂等守卫）"""
+        cursor = await db.execute(f"PRAGMA table_info({table})")
+        rows = await cursor.fetchall()
+        return any(row[1] == column for row in rows)
+
     async def _create_documents_table(self):
-        """创建 documents 表（若不存在），结构与 AstrBot FaissVecDB 兼容"""
+        """创建 documents 表（若不存在），结构与 AstrBot FaissVecDB 兼容。
+
+        新增 message_id / message_chain 列（nullable，老数据为 NULL，不影响已有搜索）。
+        对已存在的表用 ALTER TABLE ADD COLUMN 加列，并先用 PRAGMA table_info
+        判断列是否存在，避免重复 ALTER 报错。
+        """
         async with self.bm25_retriever._connect() as db:
+            # 打开 WAL 后补充 synchronous=NORMAL，兼顾可靠性（WAL 下仍可落盘）与写入吞吐
+            await db.execute("PRAGMA synchronous = NORMAL")
+
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS documents (
@@ -152,10 +195,19 @@ class BackupEngine:
                     text TEXT NOT NULL,
                     metadata TEXT DEFAULT '{}',
                     created_at TEXT,
-                    updated_at TEXT
+                    updated_at TEXT,
+                    message_id TEXT,
+                    message_chain TEXT
                 )
                 """
             )
+
+            # 兼容已有表：先检查列是否存在，避免重复 ALTER 报错
+            if not await self._column_exists(db, "documents", "message_id"):
+                await db.execute("ALTER TABLE documents ADD COLUMN message_id TEXT")
+            if not await self._column_exists(db, "documents", "message_chain"):
+                await db.execute("ALTER TABLE documents ADD COLUMN message_chain TEXT")
+
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_doc_chat_id "
                 "ON documents(json_extract(metadata, '$.chat_id'))"
@@ -163,6 +215,11 @@ class BackupEngine:
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_doc_timestamp "
                 "ON documents(json_extract(metadata, '$.timestamp'))"
+            )
+            # 实时去重索引：message_id 非空的记录建立索引，加速幂等查询
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_doc_message_id "
+                "ON documents(message_id) WHERE message_id IS NOT NULL"
             )
             await db.commit()
 
@@ -203,59 +260,310 @@ class BackupEngine:
         content: str,
         sender_id: Optional[str] = None,
         sender_name: Optional[str] = None,
+        message_id: Optional[str] = None,
+        message_chain: Optional[list] = None,
     ) -> Optional[int]:
-        """保存单条消息：写入 JSONL + 索引进 SQLite
+        """保存单条消息（异步队列入队，由后台 writer 批量落盘 JSONL + SQLite）。
+
+        幂等去重：
+        - message_id 非空时：先查 documents 表是否已有相同 message_id，有则直接返回
+          已有 doc_id（跳过重复写入）；同时检查是否已入队未落盘（异步窗口内去重）。
+        - message_id 为空时：退化为 content + timestamp + chat_id 去重（复用 _doc_exists）。
+
+        队列满时降级为同步写入当前消息（不丢消息）。
 
         Returns:
-            Optional[int]: 数据库中的记录 ID（幂等：同一 msg_id 已存在则返回已有 ID）
+            Optional[int]: 数据库中的记录 ID（新消息入队时返回 None，落盘后 doc_id 未知；
+            命中去重则返回已有 doc_id）
         """
-        file_path = self._get_file_path(chat_id, is_group)
-
-        if self._should_rotate_file(file_path):
-            self._rotate_file(file_path)
-
         timestamp = datetime.now().isoformat()
 
+        # 幂等去重
+        if message_id:
+            existing = await self._find_doc_by_message_id(message_id)
+            if existing is not None:
+                return existing
+            if message_id in self._pending_message_ids:
+                return None
+        else:
+            if await self._doc_exists(content, timestamp, chat_id):
+                return None
+
+        # 构造待写入消息对象
+        save_chain = self.save_message_chain and bool(message_chain)
         message = {
-            "timestamp": timestamp,
-            "role": role,
-            "content": content,
-        }
-
-        if self.config.get("save_system_info", True):
-            if sender_id:
-                message["sender_id"] = sender_id
-            if sender_name:
-                message["sender_name"] = sender_name
-            if is_group:
-                message["group_id"] = chat_id
-
-        # 1. 追加写入 JSONL
-        try:
-            with open(file_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(message, ensure_ascii=False) + "\n")
-        except IOError as e:
-            logger.error(f"❌ 写入文件失败: {e}", exc_info=True)
-
-        # 2. 索引进 SQLite（BM25 + 可选 FAISS）
-        metadata = {
             "chat_id": chat_id,
             "is_group": bool(is_group),
             "role": role,
+            "content": content,
             "sender_id": sender_id,
             "sender_name": sender_name,
+            "message_id": message_id,
+            "message_chain": message_chain if save_chain else None,
             "timestamp": timestamp,
+        }
+
+        # 后台队列未初始化（例如引擎尚未 initialize 完成），退化为同步写入
+        if self.queue is None or self._writer_task is None:
+            return await self._write_single(message)
+
+        if message_id:
+            self._pending_message_ids.add(message_id)
+
+        try:
+            self.queue.put_nowait(message)
+        except asyncio.QueueFull:
+            # 队列满：降级为同步写入当前消息，不丢消息
+            if message_id:
+                self._pending_message_ids.discard(message_id)
+            logger.warning(
+                f"⚠️ 备份写入队列已满 (maxsize={self.queue.maxsize})，"
+                "降级为同步写入当前消息"
+            )
+            return await self._write_single(message)
+
+        return None
+
+    # ------------------------------------------------------------------
+    # 异步批量写入
+    # ------------------------------------------------------------------
+
+    async def _writer_loop(self):
+        """后台写入任务：攒满 batch 或达到刷新间隔后批量落盘。
+
+        terminate 时置位 _writer_stop 后，队列会先被排空再退出，不留僵尸任务。
+        """
+        while True:
+            batch: list = []
+            got = 0
+            try:
+                item = await asyncio.wait_for(
+                    self.queue.get(), timeout=self.batch_interval_seconds
+                )
+                batch.append(item)
+                got += 1
+            except asyncio.TimeoutError:
+                item = None
+
+            # 同批次内尽量多取，直到攒满 batch_size
+            if item is not None:
+                while len(batch) < self.batch_size:
+                    try:
+                        batch.append(self.queue.get_nowait())
+                        got += 1
+                    except asyncio.QueueEmpty:
+                        break
+
+            if got:
+                try:
+                    await self._flush_batch(batch)
+                finally:
+                    for _ in range(got):
+                        self.queue.task_done()
+            elif self._writer_stop is not None and (
+                self._writer_stop.is_set() and self.queue.empty()
+            ):
+                break
+
+    async def _flush_batch(self, batch: list):
+        """批量落盘一批消息：JSONL 按 chat_id 分组批量写；SQLite 批量写。
+
+        任一通道失败时降级：SQLite 逐条独立写入（坏一条不丢整批）。
+        """
+        # 1. JSONL 按 chat_id 分组批量写（减少文件开关次数）
+        try:
+            await self._flush_jsonl(batch)
+        except Exception as e:
+            logger.error(f"❌ 批量写 JSONL 失败: {e}", exc_info=True)
+
+        # 2. SQLite 批量写入
+        try:
+            await self._flush_sqlite(batch)
+        except Exception as e:
+            logger.error(f"❌ 批量写 SQLite 失败: {e}", exc_info=True)
+            # 降级：逐条独立写入，坏一条不丢整批
+            for item in batch:
+                try:
+                    await self._write_sqlite_single(item)
+                except Exception as e2:
+                    logger.error(f"❌ 单条降级写入失败: {e2}", exc_info=True)
+
+    async def _flush_jsonl(self, batch: list):
+        """JSONL 按 chat_id 分组，每组一次性 open/append/close。"""
+        groups: dict[tuple, list] = {}
+        for item in batch:
+            key = (item["chat_id"], bool(item["is_group"]))
+            groups.setdefault(key, []).append(item)
+
+        for (chat_id, is_group), items in groups.items():
+            file_path = self._get_file_path(chat_id, is_group)
+            if self._should_rotate_file(file_path):
+                self._rotate_file(file_path)
+            lines = []
+            for item in items:
+                record = self._build_jsonl_record(item)
+                lines.append(json.dumps(record, ensure_ascii=False) + "\n")
+            with open(file_path, "a", encoding="utf-8") as f:
+                f.writelines(lines)
+
+    async def _flush_sqlite(self, batch: list):
+        """SQLite 批量写入：逐条 add_memory（保持调用签名不变），
+        再在单个事务内批量更新 message_id / message_chain 列。"""
+        updated: list = []
+        for item in batch:
+            metadata = self._build_metadata(item)
+            try:
+                doc_id = await self.hybrid_retriever.add_memory(
+                    item["content"], metadata
+                )
+                if item.get("message_id"):
+                    self._pending_message_ids.discard(item["message_id"])
+                updated.append((doc_id, item.get("message_id"), self._chain_to_json(item)))
+            except Exception as e:
+                logger.error(f"批量写入单条失败: {e}", exc_info=True)
+                if item.get("message_id"):
+                    self._pending_message_ids.discard(item["message_id"])
+
+        # 批量更新 message_id / message_chain，单个事务包裹（BEGIN ... COMMIT）
+        updates = [
+            (doc_id, mid, chain)
+            for (doc_id, mid, chain) in updated
+            if mid or chain
+        ]
+        if updates:
+            async with self.bm25_retriever._connect() as db:
+                for doc_id, mid, chain in updates:
+                    await db.execute(
+                        "UPDATE documents SET message_id = ?, message_chain = ? "
+                        "WHERE id = ?",
+                        (mid, chain, doc_id),
+                    )
+                await db.commit()
+
+    async def _write_single(self, message: dict) -> Optional[int]:
+        """同步写入单条消息（队列不可用 / 队列满降级时使用）"""
+        try:
+            await self._write_jsonl_single(message)
+        except Exception as e:
+            logger.error(f"❌ 写入 JSONL 失败: {e}", exc_info=True)
+        try:
+            return await self._write_sqlite_single(message)
+        except Exception as e:
+            logger.error(f"❌ 写入 SQLite 失败: {e}", exc_info=True)
+            return None
+
+    async def _write_jsonl_single(self, message: dict):
+        file_path = self._get_file_path(
+            message["chat_id"], bool(message["is_group"])
+        )
+        if self._should_rotate_file(file_path):
+            self._rotate_file(file_path)
+        record = self._build_jsonl_record(message)
+        with open(file_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    async def _write_sqlite_single(self, message: dict) -> Optional[int]:
+        metadata = self._build_metadata(message)
+        doc_id = await self.hybrid_retriever.add_memory(
+            message["content"], metadata
+        )
+        chain_json = self._chain_to_json(message)
+        if message.get("message_id") or chain_json:
+            async with self.bm25_retriever._connect() as db:
+                await db.execute(
+                    "UPDATE documents SET message_id = ?, message_chain = ? "
+                    "WHERE id = ?",
+                    (message.get("message_id"), chain_json, doc_id),
+                )
+                await db.commit()
+        if message.get("message_id"):
+            self._pending_message_ids.discard(message["message_id"])
+        return doc_id
+
+    def _build_jsonl_record(self, message: dict) -> dict:
+        """构造 JSONL 记录（message_chain 为空则不写该 key，保持老记录兼容）"""
+        record = {
+            "timestamp": message["timestamp"],
+            "role": message["role"],
+            "content": message["content"],
+        }
+        if self.config.get("save_system_info", True):
+            if message.get("sender_id"):
+                record["sender_id"] = message["sender_id"]
+            if message.get("sender_name"):
+                record["sender_name"] = message["sender_name"]
+            if message.get("is_group"):
+                record["group_id"] = message["chat_id"]
+        if message.get("message_id"):
+            record["message_id"] = message["message_id"]
+        if message.get("message_chain"):
+            record["message_chain"] = message["message_chain"]
+        return record
+
+    def _build_metadata(self, message: dict) -> dict:
+        """构造 SQLite metadata（保留既有字段，新增 message_id）"""
+        metadata = {
+            "chat_id": message["chat_id"],
+            "is_group": bool(message["is_group"]),
+            "role": message["role"],
+            "sender_id": message.get("sender_id"),
+            "sender_name": message.get("sender_name"),
+            "timestamp": message["timestamp"],
             "create_time": time.time(),
             "last_access_time": time.time(),
             "importance": 0.5,
         }
+        if message.get("message_id"):
+            metadata["message_id"] = message["message_id"]
+        return metadata
 
-        try:
-            doc_id = await self.hybrid_retriever.add_memory(content, metadata)
-            return doc_id
-        except Exception as e:
-            logger.error(f"❌ SQLite 索引失败: {e}", exc_info=True)
+    def _chain_to_json(self, message: dict) -> Optional[str]:
+        """message_chain 序列化为 JSON 字符串（为空返回 None）"""
+        chain = message.get("message_chain")
+        if not chain:
             return None
+        return json.dumps(chain, ensure_ascii=False)
+
+    async def _find_doc_by_message_id(self, message_id: str) -> Optional[int]:
+        """按 message_id 查询已有记录（幂等去重）"""
+        try:
+            async with self.bm25_retriever._connect() as db:
+                cursor = await db.execute(
+                    "SELECT id FROM documents WHERE message_id = ?", (message_id,)
+                )
+                row = await cursor.fetchone()
+                return row[0] if row else None
+        except Exception:
+            return None
+
+    async def terminate(self):
+        """停止后台写入任务：先排空队列，再取消 writer task。"""
+        if self._writer_task is not None and not self._writer_task.done():
+            if self._writer_stop is not None:
+                self._writer_stop.set()
+            try:
+                # 等待队列排空（writer 处理完所有已入队消息并调用 task_done）
+                await asyncio.wait_for(self.queue.join(), timeout=5)
+            except asyncio.TimeoutError:
+                logger.warning("⚠️ 备份写入队列排空超时，强制关闭")
+            except Exception as e:
+                logger.warning(f"⚠️ 等待备份队列排空异常: {e}")
+            try:
+                await asyncio.wait_for(self._writer_task, timeout=5)
+            except asyncio.TimeoutError:
+                self._writer_task.cancel()
+                try:
+                    await self._writer_task
+                except asyncio.CancelledError:
+                    pass
+            except asyncio.CancelledError:
+                pass
+        self.queue = None
+        self._writer_task = None
+
+    async def stop(self):
+        """stop 别名：与 terminate 等价，兼容不同生命周期调用方。"""
+        await self.terminate()
 
     async def delete_message(self, doc_id: int) -> bool:
         """删除记录（SQLite 索引 + JSONL 同步清理）
@@ -1079,7 +1387,7 @@ class Main(Star):
     # ------------------------------------------------------------------
 
     def _extract_text(self, event: AstrMessageEvent) -> str:
-        """从事件中提取文本内容"""
+        """从事件中提取纯文本内容（供搜索索引用）"""
         try:
             content = getattr(event, "message_str", "")
             if not content:
@@ -1099,13 +1407,149 @@ class Main(Star):
 
                 content = " ".join(text_parts).strip()
 
-            content = re.sub(r"@[^\(]+\(\d+\)\s*", "", content)
-            content = re.sub(
-                r"\[系统提示[：:][^\]]*\]\s*", "", content, flags=re.DOTALL
-            )
+            content = self._clean_content(content)
             return content.strip()
         except AttributeError:
             return ""
+
+    def _clean_content(self, content: str) -> str:
+        """清洗文本：去掉 @ 昵称 和系统提示，保留现有 at 清洗正则与系统提示清洗正则。"""
+        content = re.sub(r"@[^\(]+\(\d+\)\s*", "", content)
+        content = re.sub(
+            r"\[系统提示[：:][^\]]*\]\s*", "", content, flags=re.DOTALL
+        )
+        return content.strip()
+
+    def _extract_message(self, event: AstrMessageEvent):
+        """提取消息：返回 (纯文本 content, 完整 message_chain)。
+
+        content 从消息链中派生成纯文本用于搜索索引；
+        message_chain 为完整段列表（图片/语音/at/文件等元信息）用于非文本保真。
+        """
+        chain = self._extract_message_chain(event)
+        content = self._derive_content_from_chain(chain) if chain else ""
+        if not content:
+            # 兜底：链不可用（如 message_obj 缺失但有 message_str）时用纯文本提取
+            content = self._extract_text(event)
+        return content, chain
+
+    def _extract_message_chain(self, event: AstrMessageEvent) -> list:
+        """从事件中提取完整消息链：list[dict]，每段形如
+        {"type": "text"/"image"/"at"/"record"/"file"/"face"/"reply"/"video",
+         "text": "...", "data": {...}}。
+        """
+        chain: list = []
+        try:
+            message = getattr(event, "message_obj", None)
+            if not message:
+                return chain
+            for seg in getattr(message, "message", []):
+                entry = self._build_chain_entry(
+                    seg, getattr(seg, "type", None)
+                )
+                if entry:
+                    chain.append(entry)
+        except Exception as e:
+            logger.error(f"提取消息链失败: {e}", exc_info=True)
+        return chain
+
+    def _build_chain_entry(self, seg, seg_type):
+        """把单个消息段转换为保真 dict（对缺属性用 getattr 安全取值）。"""
+        text = getattr(seg, "text", "") or ""
+        data: dict = {}
+        try:
+            if seg_type == "text":
+                return {"type": "text", "text": text}
+            if seg_type == "image":
+                data = {
+                    "url": getattr(seg, "url", None),
+                    "file": getattr(seg, "file", None),
+                    "file_id": getattr(seg, "file_id", None),
+                }
+                return {"type": "image", "text": text, "data": data}
+            if seg_type == "at":
+                data = {
+                    "qq": getattr(seg, "qq", None),
+                    "target": getattr(seg, "target", None),
+                }
+                return {"type": "at", "text": text, "data": data}
+            if seg_type == "record":
+                data = {
+                    "url": getattr(seg, "url", None),
+                    "file": getattr(seg, "file", None),
+                    "file_id": getattr(seg, "file_id", None),
+                }
+                return {"type": "record", "text": text, "data": data}
+            if seg_type == "file":
+                data = {
+                    "url": getattr(seg, "url", None),
+                    "file": getattr(seg, "file", None),
+                    "file_id": getattr(seg, "file_id", None),
+                    "name": getattr(seg, "name", None),
+                }
+                return {"type": "file", "text": text, "data": data}
+            if seg_type == "face":
+                data = {
+                    "face_id": getattr(seg, "face_id", None),
+                    "name": getattr(seg, "name", None),
+                }
+                return {"type": "face", "text": text, "data": data}
+            if seg_type == "reply":
+                data = {"id": getattr(seg, "id", None)}
+                return {"type": "reply", "text": text, "data": data}
+            if seg_type == "video":
+                data = {
+                    "url": getattr(seg, "url", None),
+                    "file": getattr(seg, "file", None),
+                    "file_id": getattr(seg, "file_id", None),
+                }
+                return {"type": "video", "text": text, "data": data}
+            # 其他类型：尽力 getattr 常见属性
+            for attr in ("url", "file", "file_id", "name", "qq", "target", "id", "face_id"):
+                try:
+                    val = getattr(seg, attr, None)
+                    if val is not None:
+                        data[attr] = val
+                except Exception:
+                    pass
+            return {"type": seg_type or "unknown", "text": text, "data": data}
+        except Exception as e:
+            logger.error(f"构建消息链段失败: {e}", exc_info=True)
+            return {"type": seg_type or "unknown", "text": text, "data": data}
+
+    def _derive_content_from_chain(self, chain: list) -> str:
+        """从消息链派生纯文本 content（join 所有 text 段 + 去掉 at 正则清理）。"""
+        parts = []
+        for entry in chain:
+            text = (entry.get("text") or "").strip()
+            if text:
+                parts.append(text)
+        content = " ".join(parts).strip()
+        return self._clean_content(content)
+
+    _PLACEHOLDER_BY_TYPE = {
+        "image": "[图片]",
+        "record": "[语音]",
+        "file": "[文件]",
+        "video": "[视频]",
+        "face": "[表情]",
+        "at": "[At]",
+        "reply": "[回复]",
+    }
+
+    def _fallback_content_for_chain(self, chain: list) -> str:
+        """当消息链派生不出纯文本（纯非文本消息）时，按链首段类型生成占位符 content，
+        保证纯图片/语音/文件/视频/表情等消息仍可被搜索索引。"""
+        if not chain:
+            return ""
+        for entry in chain:
+            seg_type = entry.get("type") or ""
+            if seg_type == "reply":
+                # 回复段本身无独立文本时跳过，看后续真实内容段
+                continue
+            return self._PLACEHOLDER_BY_TYPE.get(seg_type, f"[{seg_type}]")
+        # 链里全是 reply 段（极罕见），退回用 reply 占位符
+        return "[回复]"
 
     def _is_group(self, event: AstrMessageEvent) -> bool:
         """判断是否为群聊消息"""
@@ -1153,9 +1597,14 @@ class Main(Star):
             if not self._should_backup(event, is_group):
                 return
 
-            content = self._extract_text(event)
-            if not content:
+            # 提取纯文本 content 与完整 message_chain（非文本保真）
+            content, message_chain = self._extract_message(event)
+            if not content and not message_chain:
+                # 既无文本也无消息链才跳过（纯非文本消息链有数据，不能跳过）
                 return
+            if not content:
+                # 纯非文本消息：按链首段类型生成占位符 content，保证可搜索索引
+                content = self._fallback_content_for_chain(message_chain)
 
             chat_id = event.get_group_id() if is_group else event.get_sender_id()
             if not chat_id:
@@ -1166,7 +1615,26 @@ class Main(Star):
             if hasattr(event, "get_sender_name"):
                 sender_name = event.get_sender_name()
 
-            await self._save(event, chat_id, is_group, "user", content, sender_id, sender_name)
+            # 消息 id：AstrBot 的 message_obj 提供 message_id（getattr 安全取值）
+            message_id = None
+            try:
+                message_obj = getattr(event, "message_obj", None)
+                if message_obj is not None:
+                    message_id = getattr(message_obj, "message_id", None)
+            except Exception:
+                message_id = None
+
+            await self._save(
+                event,
+                chat_id,
+                is_group,
+                "user",
+                content,
+                sender_id,
+                sender_name,
+                message_id=message_id,
+                message_chain=message_chain,
+            )
         except Exception as e:
             logger.error(f"❌ 处理消息失败: {e}", exc_info=True)
 
@@ -1183,23 +1651,51 @@ class Main(Star):
                 return
 
             content_parts = []
+            message_chain = []
             for seg in result.chain:
+                entry = self._build_chain_entry(seg, getattr(seg, "type", None))
+                if entry:
+                    message_chain.append(entry)
                 if hasattr(seg, "text") and seg.text:
                     content_parts.append(seg.text)
 
             content = " ".join(content_parts).strip()
-            if not content:
+            if not content and not message_chain:
+                # 既无文本也无消息链才跳过（机器人回纯图片等也应保留）
                 return
+            if not content:
+                # 机器人回纯非文本：按链首段类型生成占位符 content，保证可搜索索引
+                content = self._fallback_content_for_chain(message_chain)
 
             chat_id = event.get_group_id() if is_group else event.get_sender_id()
             if not chat_id:
                 return
 
-            await self._save(event, chat_id, is_group, "assistant", content)
+            # 机器人回复通常无稳定 message_id，传 None（走 content+timestamp 去重）
+            await self._save(
+                event,
+                chat_id,
+                is_group,
+                "assistant",
+                content,
+                message_id=None,
+                message_chain=message_chain,
+            )
         except Exception as e:
             logger.error(f"❌ 保存机器人回复失败: {e}", exc_info=True)
 
-    async def _save(self, event, chat_id, is_group, role, content, sender_id=None, sender_name=None):
+    async def _save(
+        self,
+        event,
+        chat_id,
+        is_group,
+        role,
+        content,
+        sender_id=None,
+        sender_name=None,
+        message_id=None,
+        message_chain=None,
+    ):
         """统一保存入口"""
         if not self.engine:
             return
@@ -1211,12 +1707,20 @@ class Main(Star):
                 content=content,
                 sender_id=sender_id,
                 sender_name=sender_name,
+                message_id=message_id,
+                message_chain=message_chain,
             )
         except Exception as e:
             logger.error(f"❌ 保存消息失败: {e}", exc_info=True)
 
     async def terminate(self):
         """插件卸载时的清理工作"""
+        # 先排空批量写入队列并取消 writer task，不留后台僵尸任务
+        if self.engine is not None:
+            try:
+                await self.engine.terminate()
+            except Exception as e:
+                logger.error(f"❌ 关闭备份写入队列失败: {e}", exc_info=True)
         if self.web_server:
             await self.web_server.stop()
         logger.info("📦 聊天记录备份插件 v0.4.6 已卸载")
