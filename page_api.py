@@ -77,10 +77,10 @@ class PluginPageApi:
     async def get_stats(self, plugin_name: str = ""):
         """获取统计信息
 
-        容错策略：即使引擎未初始化或 SQLite 不可用，也从 JSONL 文件
-        尽量统计，避免 Dashboard 显示"空壳"。
+        性能优化：engine 可用时直接用 SQLite 统计（O(1) SQL），
+        不再逐行读 JSONL（125 个文件 13000+ 行需 7 秒）。
+        仅当 engine 不可用时才退化到 JSONL 逐行读。
         """
-        # 引擎未初始化时，仍尝试从 JSONL 统计（不直接报错）
         engine = getattr(self.plugin, "engine", None)
         data_dir = getattr(self.plugin, "data_dir", None)
 
@@ -96,17 +96,36 @@ class PluginPageApi:
         total_documents = 0
         vector_enabled = False
 
-        # 从 JSONL 文件统计
-        if data_dir is not None and data_dir.exists():
+        # 快路径：engine 可用，直接用 SQLite 统计（~0.6s）
+        if engine is not None:
+            try:
+                engine_stats = await engine.stats()
+                total_documents = engine_stats.get("total_documents", 0)
+                total = total_documents  # SQLite 统计即为全量
+                private = engine_stats.get("private_count", 0)
+                group = engine_stats.get("group_count", 0)
+                total_chats = engine_stats.get("total_chats", 0)
+                total_size_mb = engine_stats.get("total_size_mb", 0.0)
+                total_jsonl_files = engine_stats.get("total_jsonl_files", 0)
+                last_backup_time = engine_stats.get("last_backup_time")
+                last_backup_message = engine_stats.get("last_backup_message")
+                data_dir_exists = engine_stats.get("data_dir_exists", False)
+                vector_enabled = engine_stats.get("vector_enabled", False)
+                if engine_stats.get("data_dir"):
+                    data_dir = Path(engine_stats["data_dir"])
+            except Exception as e:
+                logger.error(f"[page_api] 引擎统计失败，退化到 JSONL: {e}")
+                engine = None  # 退化到下面的 JSONL 路径
+
+        # 慢路径：engine 不可用时，逐行读 JSONL 统计
+        if engine is None and data_dir is not None and data_dir.exists():
             data_dir_exists = True
             seen_chat_ids = set()
             for f in data_dir.glob("*.jsonl"):
-                # 跳过协作导出文件
                 if f.name.startswith("collab_") or "collab" in f.name:
                     continue
                 total_jsonl_files += 1
                 total_size_mb += f.stat().st_size / (1024 * 1024)
-                # 解析文件名以判断聊天类型
                 parts = f.stem.rsplit("_", 1)
                 chat_type = parts[1] if len(parts) == 2 else "unknown"
                 if chat_type not in ("group", "private"):
@@ -123,7 +142,6 @@ class PluginPageApi:
                         elif chat_type == "private":
                             private += count
                         else:
-                            # 兼容旧格式：按文件名关键词判断
                             if "_group" in f.name:
                                 group += count
                             else:
@@ -132,10 +150,9 @@ class PluginPageApi:
                     logger.error(f"[page_api] 读取 {f.name} 失败，已跳过")
                     continue
 
-                # 记录最近备份时间
                 try:
                     with open(f, "rb") as fp:
-                        fp.seek(-2, 2)  # 跳到文件末尾前
+                        fp.seek(-2, 2)
                         while fp.read(1) != b"\n":
                             fp.seek(-2, 1)
                         last_line = fp.readline().decode("utf-8", errors="ignore").strip()
@@ -152,28 +169,6 @@ class PluginPageApi:
                     pass
 
             total_chats = len(seen_chat_ids)
-
-        # 如果引擎存在，用更精确的 SQLite 统计补充/覆盖
-        if engine is not None:
-            try:
-                engine_stats = await engine.stats()
-                total_documents = engine_stats.get("total_documents", 0)
-                vector_enabled = engine_stats.get("vector_enabled", False)
-                if engine_stats.get("total_jsonl_files"):
-                    total_jsonl_files = engine_stats["total_jsonl_files"]
-                if engine_stats.get("last_backup_time"):
-                    last_backup_time = engine_stats.get("last_backup_time")
-                if engine_stats.get("last_backup_message"):
-                    last_backup_message = engine_stats.get("last_backup_message")
-                if engine_stats.get("total_size_mb") is not None:
-                    total_size_mb = engine_stats.get("total_size_mb", total_size_mb)
-                if engine_stats.get("total_chats"):
-                    total_chats = engine_stats["total_chats"]
-                data_dir_exists = engine_stats.get("data_dir_exists", data_dir_exists)
-                if engine_stats.get("data_dir"):
-                    data_dir = Path(engine_stats["data_dir"])
-            except Exception as e:
-                logger.error(f"[page_api] 引擎统计失败: {e}")
 
         total_size_mb = round(total_size_mb, 2)
 

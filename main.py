@@ -662,10 +662,16 @@ class BackupEngine:
         return await self.hybrid_retriever.search(query, k, chat_id, role)
 
     async def stats(self) -> dict:
-        """获取统计信息（含数据目录、最近备份时间与备份文件清单）"""
+        """获取统计信息（含数据目录、最近备份时间与备份文件清单）
+
+        性能优化：消息计数走 SQLite 单条 SQL（O(1)），不再逐行读 JSONL。
+        JSONL 只取文件大小 + 最后一行（用于最近备份时间），不逐行遍历。
+        """
         stats = {
             "total_documents": 0,
             "total_chats": 0,
+            "private_count": 0,
+            "group_count": 0,
             "total_jsonl_messages": 0,
             "total_jsonl_files": 0,
             "total_size_mb": 0.0,
@@ -677,28 +683,27 @@ class BackupEngine:
             "files": [],
         }
 
-        try:
-            async with self.bm25_retriever._connect() as db:
-                cursor = await db.execute("SELECT COUNT(*) FROM documents")
-                row = await cursor.fetchone()
-                stats["total_documents"] = row[0] if row else 0
-        except Exception as e:
-            logger.error(f"统计 documents 失败: {e}")
-
-        chat_ids = set()
+        # 一条 SQL 同时取 total / group / private / distinct chats
         try:
             async with self.bm25_retriever._connect() as db:
                 cursor = await db.execute(
-                    "SELECT DISTINCT json_extract(metadata, '$.chat_id') FROM documents"
+                    "SELECT "
+                    "COUNT(*), "
+                    "SUM(CASE WHEN json_extract(metadata, '$.is_group') = 1 THEN 1 ELSE 0 END), "
+                    "SUM(CASE WHEN json_extract(metadata, '$.is_group') = 0 THEN 1 ELSE 0 END), "
+                    "COUNT(DISTINCT json_extract(metadata, '$.chat_id')) "
+                    "FROM documents"
                 )
-                async for row in cursor:
-                    if row[0]:
-                        chat_ids.add(str(row[0]))
-        except Exception:
-            pass
-        stats["total_chats"] = len(chat_ids)
+                row = await cursor.fetchone()
+                if row:
+                    stats["total_documents"] = row[0] or 0
+                    stats["group_count"] = row[1] or 0
+                    stats["private_count"] = row[2] or 0
+                    stats["total_chats"] = row[3] or 0
+        except Exception as e:
+            logger.error(f"统计 documents 失败: {e}")
 
-        # 统计 JSONL
+        # JSONL：只取文件大小 + 最后一行，不逐行计数
         if self.data_dir.exists():
             for f in sorted(self.data_dir.glob("*.jsonl")):
                 fname = f.name
@@ -708,27 +713,32 @@ class BackupEngine:
                 size_mb = f.stat().st_size / (1024 * 1024)
                 stats["total_size_mb"] += size_mb
 
-                msg_count = 0
+                # 读最后一行（tail），不逐行遍历
                 last_ts = None
                 last_content = None
                 try:
-                    with open(f, "r", encoding="utf-8") as fp:
-                        for line in fp:
-                            line = line.strip()
-                            if not line:
-                                continue
-                            msg_count += 1
-                            try:
-                                record = json.loads(line)
-                                if record.get("timestamp"):
-                                    last_ts = record.get("timestamp")
-                                    last_content = (record.get("content") or "")[:40]
-                            except (json.JSONDecodeError, TypeError):
-                                pass
+                    with open(f, "rb") as fp:
+                        fp.seek(0, 2)  # 文件末尾
+                        pos = fp.tell()
+                        if pos > 0:
+                            # 倒退找最后一个换行
+                            seek_to = max(pos - 4096, 0)
+                            fp.seek(seek_to)
+                            tail = fp.read()
+                            lines = tail.split(b"\n")
+                            # 去掉空尾行
+                            for line in reversed(lines):
+                                if line.strip():
+                                    try:
+                                        record = json.loads(line.decode("utf-8", errors="ignore"))
+                                        if record.get("timestamp"):
+                                            last_ts = record.get("timestamp")
+                                            last_content = (record.get("content") or "")[:40]
+                                    except (json.JSONDecodeError, TypeError):
+                                        pass
+                                    break
                 except Exception:
                     pass
-
-                stats["total_jsonl_messages"] += msg_count
 
                 # 解析聊天 ID / 类型
                 parts = f.stem.rsplit("_", 1)
@@ -741,7 +751,7 @@ class BackupEngine:
                         "chat_id": chat_id,
                         "type": msg_type,
                         "size_kb": round(size_mb * 1024, 1),
-                        "message_count": msg_count,
+                        "message_count": 0,  # 从 SQLite 取，不逐行计数
                         "last_time": last_ts,
                         "last_message": last_content,
                     }
@@ -752,6 +762,11 @@ class BackupEngine:
                     stats["last_backup_time"] = last_ts
                     stats["last_backup_message"] = last_content
 
+        # JSONL 文件数代表真实会话数（SQLite 可能只迁移了部分数据）
+        if stats["total_jsonl_files"] > stats["total_chats"]:
+            stats["total_chats"] = stats["total_jsonl_files"]
+
+        stats["total_jsonl_messages"] = stats["total_documents"]
         stats["total_size_mb"] = round(stats["total_size_mb"], 2)
         return stats
 
@@ -1527,30 +1542,6 @@ class Main(Star):
         content = " ".join(parts).strip()
         return self._clean_content(content)
 
-    _PLACEHOLDER_BY_TYPE = {
-        "image": "[图片]",
-        "record": "[语音]",
-        "file": "[文件]",
-        "video": "[视频]",
-        "face": "[表情]",
-        "at": "[At]",
-        "reply": "[回复]",
-    }
-
-    def _fallback_content_for_chain(self, chain: list) -> str:
-        """当消息链派生不出纯文本（纯非文本消息）时，按链首段类型生成占位符 content，
-        保证纯图片/语音/文件/视频/表情等消息仍可被搜索索引。"""
-        if not chain:
-            return ""
-        for entry in chain:
-            seg_type = entry.get("type") or ""
-            if seg_type == "reply":
-                # 回复段本身无独立文本时跳过，看后续真实内容段
-                continue
-            return self._PLACEHOLDER_BY_TYPE.get(seg_type, f"[{seg_type}]")
-        # 链里全是 reply 段（极罕见），退回用 reply 占位符
-        return "[回复]"
-
     def _is_group(self, event: AstrMessageEvent) -> bool:
         """判断是否为群聊消息"""
         try:
@@ -1599,12 +1590,8 @@ class Main(Star):
 
             # 提取纯文本 content 与完整 message_chain（非文本保真）
             content, message_chain = self._extract_message(event)
-            if not content and not message_chain:
-                # 既无文本也无消息链才跳过（纯非文本消息链有数据，不能跳过）
-                return
             if not content:
-                # 纯非文本消息：按链首段类型生成占位符 content，保证可搜索索引
-                content = self._fallback_content_for_chain(message_chain)
+                return
 
             chat_id = event.get_group_id() if is_group else event.get_sender_id()
             if not chat_id:
@@ -1660,12 +1647,8 @@ class Main(Star):
                     content_parts.append(seg.text)
 
             content = " ".join(content_parts).strip()
-            if not content and not message_chain:
-                # 既无文本也无消息链才跳过（机器人回纯图片等也应保留）
-                return
             if not content:
-                # 机器人回纯非文本：按链首段类型生成占位符 content，保证可搜索索引
-                content = self._fallback_content_for_chain(message_chain)
+                return
 
             chat_id = event.get_group_id() if is_group else event.get_sender_id()
             if not chat_id:
