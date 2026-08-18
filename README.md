@@ -4,10 +4,12 @@
 
 ## ✨ 功能特点
 
-- 📝 **实时备份**：每条消息即时保存，不会丢失
+- 📝 **实时备份**：每条消息即时保存，不会丢失；`message_id` 幂等去重 + 异步队列批量落盘，高并发下不丢不重、稳定跑通
 - 💬 **完整记录**：同时保存用户消息和机器人回复
 - 📁 **分类存储**：按 QQ 号/群号分别保存
-- ⚡ **高效写入**：JSONL 格式追加写入 + SQLite 双通道索引
+- 🎨 **非文本保真**：图片/语音/文件/表情/At/回复等非文本消息的完整元信息一并保存，纯非文本消息也可被检索
+- ⚡ **高效写入**：JSONL 追加写入 + SQLite 双通道索引，后台 writer 按批次/间隔批量落盘
+- 🚀 **秒级统计**：`/backup stats` 走单条 SQL（O(1)），大库量下从秒级降到毫秒级
 - 🔍 **混合检索**：BM25 (FTS5) 全文检索 + FAISS 向量检索，RRF 融合排序
 - 🧠 **语义搜索**：/backup search 关键词 返回相关聊天记录
 - 🗑️ **记录管理**：/backup delete <id> 删除记录
@@ -52,6 +54,39 @@ plugin i https://github.com/Omnitopia/astrbot_plugin_chat_backup
 ```
 
 > 💡 未配置 Embedding Provider 时自动降级为纯 BM25 检索，插件正常加载。
+
+## 🚀 性能与可靠性（实时备份架构）
+
+插件实时备份采用「**消息队列 + 后台批量写**」架构，兼顾实时性与吞吐：
+
+```
+每条消息 ─→ message_id 幂等去重 ─→ asyncio.Queue（异步队列）
+                                      │
+                            ┌─────────┴──────────┐
+                            │ 后台 writer 任务      │
+                            │ · 攒满 batch 批量落盘  │
+                            │ · 或到达间隔强制落盘   │
+                            └─────────┬──────────┘
+                               JSONL + SQLite 双通道
+```
+
+- **幂等去重**：按 `message_id` 全局去重（含异步窗口内 `_pending_message_ids`），同一条消息重复触发也不会重复入库；无 `message_id` 时退化到内容+时间+会话去重。
+- **批量落盘**：后台 writer 攒满 `batch_size` 或到达 `batch_interval_seconds` 即批量写入，大幅减少文件开关与数据库事务次数；队列满时自动降级为同步写入，**保证不丢消息**；插件停止时先排空队列再退出，不留僵尸任务。
+- **非文本保真**：开启 `save_message_chain` 后，图片/语音/文件/表情/At/回复等非文本消息的完整 `message_chain` 元信息一并入库，纯非文本消息也会生成占位符 content 保证可被搜索索引。
+- **秒级统计**：`/backup stats` 的会话/消息数改走单条 SQL（`COUNT` + 条件聚合 + `DISTINCT`），不再逐行读 JSONL（125 个文件 13000+ 行从 6.85s 降到 0.44s）；会话数取 SQLite distinct chat_id 与 JSONL 文件数的最大值，统计更准确。
+
+### 📜 历史消息回填
+
+插件自加载时刻起实时备份，**历史消息不会自动补录**。若要从 AstrBot 主库导入历史对话，在容器内运行仓库脚本 `scripts/backfill_history.py`：
+
+```bash
+# 预演（只统计不写入）
+docker exec astrbot python3 scripts/backfill_history.py --dry-run
+# 实际导入历史消息到 jsonl
+docker exec astrbot python3 scripts/backfill_history.py
+```
+
+导入完成后在 Dashboard 点「重建索引」即可搜索历史消息。脚本幂等（已存在的 jsonl 自动跳过），仅依赖标准库，无需额外安装。
 
 ## 🌐 WebUI 访问
 
@@ -136,6 +171,10 @@ Agent 检索工具 `search_chat_backup` 优先通过 `add_llm_tools` 注册（�
 | `search_top_k` | int | 10 | `/backup search` 默认返回的检索结果数量 |
 | `sync_to_self_learning` | bool | true | 是否导出/回填历史对话对给 Self-Learning |
 | `sync_to_livingmemory` | bool | true | 是否导出 LivingMemory 可导入格式 |
+| `queue_maxsize` | int | 1000 | 实时备份异步写入队列最大容量，队列满时降级为同步写入当前消息（不丢消息）|
+| `batch_size` | int | 20 | 后台写入任务攒满多少条后批量落盘一次，减少文件开关与数据库事务次数 |
+| `batch_interval_seconds` | float | 2.0 | 即使批次未攒满，后台任务每过该秒数也会把已入队消息落盘一次，控制最大落盘延迟 |
+| `save_message_chain` | bool | true | 是否保存图片/语音/At/文件/表情等非文本消息的完整元信息，关闭则只存纯文本 |
 
 ## 📁 数据存储
 
@@ -177,7 +216,7 @@ Agent 检索工具 `search_chat_backup` 优先通过 `add_llm_tools` 注册（�
 ## ❓ 常见问题
 
 ### Q: 会影响机器人性能吗？
-A: 几乎不会。插件使用 JSONL 追加写入模式，每条消息只需几毫秒即可保存。
+A: 几乎不会。实时备份采用「异步队列 + 后台批量写」架构：每条消息只做 `message_id` 去重 + 入队（毫秒级），真正的 JSONL 写入与 SQLite 入库交给后台 writer 攒批/按间隔批量执行，不阻塞消息处理线程；队列满时降级为同步写也保证不丢消息。统计查询（`/backup stats`）走单条 SQL，大库量下依然毫秒级返回。
 
 ### Q: 备份在哪里 / 什么时候备份 / 备份了什么？
 A: 发 `/backup stats` 一次看全：
@@ -190,6 +229,9 @@ A: 发 `/backup stats` 一次看全：
 
 ### Q: 一天大概占用多少空间？
 A: 取决于消息量。一般来说，每天 100 条私聊 + 500 条群聊约占用 1-3 MB。
+
+### Q: 历史消息能补录进来吗？
+A: 能。插件只从加载时刻起实时备份，历史消息不会自动补录。可在容器内运行 `scripts/backfill_history.py`，从 AstrBot 主库 `data_v4.db` 的 `platform_message_history` 表全量导入历史对话（按 user_id 分组写入 jsonl，自动判断 user/assistant 角色，幂等可重跑），导入后在 Dashboard 点「重建索引」即可搜索。
 
 ### Q: 可以导出用于 AI 微调吗？
 A: 可以！JSONL 格式非常适合转换为微调数据集。
@@ -273,6 +315,7 @@ astrbot_plugin_chat_backup/
 ├── retrieval/                 # 检索系统：BM25 + FAISS + RRF 融合
 ├── tools/                     # Agent 检索工具 SearchChatBackupTool
 ├── collaboration.py           # 跨插件协作（LivingMemory / Self-Learning）
+├── scripts/backfill_history.py# 历史消息回填脚本（从主库 data_v4.db 导入）
 ├── web_server.py              # 独立 WebUI 服务（端口 8866）
 ├── static/index.html          # 独立 WebUI 前端
 ├── page_api.py                # Dashboard 内嵌页 API
