@@ -2,6 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格维护变更记录。
 
+## [v0.5.0] - 2026-08-19
+
+> 实时备份架构加固（去重 + 异步队列批量写 + 非文本保真），`/backup stats` 性能从 6.85s 降到 0.44s，新增历史消息回填脚本。
+
+### Added
+- **实时备份幂等去重**：按 `message_id` 全局去重（含异步窗口 `_pending_message_ids`），同一条消息重复触发不再重复入库；无 `message_id` 时退化到内容+时间+会话去重。
+- **异步队列批量写入**：`asyncio.Queue` + 后台 writer 任务，攒满 `batch_size` 或到达 `batch_interval_seconds` 批量落盘 JSONL + SQLite，大幅减少文件开关与数据库事务次数。
+- **非文本消息保真**：开启 `save_message_chain` 后，图片/语音/文件/表情/At/回复等非文本消息的完整 `message_chain` 元信息一并入库，纯非文本消息也会生成占位符 content 保证可被搜索索引。
+- **历史消息回填脚本** `scripts/backfill_history.py`：从 AstrBot 主库 `data_v4.db` 的 `platform_message_history` 表全量导入历史对话（按 user_id 分组、自动判断 user/assistant 角色、幂等可重跑、支持 `--dry-run` 预演）。
+- 新增配置项：`queue_maxsize`、`batch_size`、`batch_interval_seconds`、`save_message_chain`。
+
+### Changed
+- **`/backup stats` 性能优化**：会话/消息数改走单条 SQL（`COUNT` + 条件聚合 + `DISTINCT`），JSONL 只取文件大小 + tail 最后一行，不再逐行遍历；125 个文件 13000+ 行从 **6.85s 降到 0.44s**。
+- **会话数统计修正**：取 SQLite distinct chat_id 与 JSONL 文件数的最大值（9 → 125），统计更准确。
+- 消息保存流程重构：`save_message` 改为异步队列入队，`_write_single` 仅在队列不可用或满时同步降级写；插件 `stop` 时先排空队列再退出，不留僵尸 writer 任务。
+
 ## [v0.4.6] - 2026-08-17
 
 > 新增插件 Logo、Dashboard「检测中…」卡死修复、图标兼容性优化与文档同步更新。
