@@ -38,7 +38,7 @@ display_name: 聊天记录备份
 desc: 插件描述
 version: v0.4.0
 author: OmniTopia
-repo: https://github.com/Omnitopia/astrbot_plugin_chat_backup
+repo: https://github.com/jinyue806/astrbot_plugin_chat_backup
 ```
 
 ### 1.3 插件初始化

@@ -11,7 +11,7 @@ AstrBot Plugin: 聊天记录备份 v0.4.6
 - Agent 工具：search_chat_backup
 - WebUI 浏览与检索
 
-作者: OmniTopia (https://github.com/Omnitopia)
+作者: OmniTopia (https://github.com/jinyue806)
 """
 
 import asyncio

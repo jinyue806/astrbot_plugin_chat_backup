@@ -22,7 +22,7 @@
 ### 安装
 
 ```
-plugin i https://github.com/Omnitopia/astrbot_plugin_chat_backup
+plugin i https://github.com/jinyue806/astrbot_plugin_chat_backup
 ```
 
 或 在 WebUI 的插件市场中搜索「聊天记录备份」。
@@ -328,6 +328,6 @@ astrbot_plugin_chat_backup/
 
 ## 🦊 关于
 
-由 [OmniTopia](https://github.com/Omnitopia) 开发 - 全一的乌托邦
+由 [OmniTopia](https://github.com/jinyue806) 开发 - 全一的乌托邦
 
 让每一段对话都不会丢失 💕

@@ -39,7 +39,7 @@ help: |
   （若旧版本数据在 astrbot_plugin_history 目录，插件会自动兼容读取）
 version: v0.4.6
 author: OmniTopia
-repo: https://github.com/Omnitopia/astrbot_plugin_chat_backup
+repo: https://github.com/jinyue806/astrbot_plugin_chat_backup
 license: MIT
 astrbot_version: ">=4.11.0"
 support_platforms:
